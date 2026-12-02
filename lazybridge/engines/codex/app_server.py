@@ -1252,12 +1252,11 @@ class CodexAppServerClient:
                             # response.
                             totals[str(params.get("turnId"))] = total
                     elif method == "error" and not completed.done():
-                        will_retry = params.get("willRetry")
-                        if will_retry:
+                        if params.get("willRetry") is True:
                             continue
                         error = _as_dict(params.get("error"))
                         if not error:
-                            if turn_sent and will_retry is False:
+                            if turn_sent:
                                 fail_waiters(uncertain_turn("malformed terminal error notification"))
                             continue
                         # A terminal error notification with error details is
