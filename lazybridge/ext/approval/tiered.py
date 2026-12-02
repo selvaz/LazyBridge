@@ -407,7 +407,11 @@ class TieredGate:
 
 
 def _render(request: ApprovalRequest, tier: Tier) -> str:
+    # Pending tickets read the command from this JSON.
     arguments = dict(request.display_arguments)
+    item_cwd = arguments.pop("cwd", None)
+    if item_cwd and item_cwd != request.cwd:
+        arguments["item_cwd"] = item_cwd
     for key, value in request.arguments.items():
         if value is not None or key not in arguments:
             arguments[key] = value
@@ -420,8 +424,7 @@ def _render(request: ApprovalRequest, tier: Tier) -> str:
     # message past the transport's hard cap on its own, regardless of how
     # tightly args is budgeted. Every field shown to a human through this
     # module must be bounded, none left bare.
-    cwd = arguments.get("cwd") if "cwd" in request.display_arguments else request.cwd
-    cwd = elide(cwd, CWD_BUDGET) if cwd else "-"
+    cwd = elide(request.cwd, CWD_BUDGET) if request.cwd else "-"
     once = " (approving grants it for this cwd/policy for the rest of the session)" if tier == "session" else ""
     return f"[TieredGate] agent asks to run {request.kind} '{request.name}'{once}\n  arguments: {args}\n  cwd: {cwd}"
 

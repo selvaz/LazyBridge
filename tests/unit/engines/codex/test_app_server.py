@@ -495,15 +495,14 @@ def test_native_approvals_display_announced_item_context_for_the_current_turn(pr
     quote = "'" if protocol == "legacy" and sys.platform != "win32" else '"'
     command_text = f"powershell.exe -Command {quote}git add tests/x.py{quote}"
     assert command.display_arguments == {"command": command_text, "cwd": "file:///D:/work/repo"}
-    assert patch.display_arguments == {
-        "changes": [
-            {
-                "path": r"D:\work\repo\tests\x.py",
-                "type": "add",
-                "sha256": hashlib.sha256(b"patch body\n").hexdigest(),
-            }
-        ],
+    change = {
+        "path": r"D:\work\repo\tests\x.py",
+        "type": "add",
+        "sha256": hashlib.sha256(b"patch body\n").hexdigest(),
     }
+    if protocol == "v2":
+        change.update(type="update", move_path=r"D:\work\repo\tests\moved.py")
+    assert patch.display_arguments == {"changes": [change]}
     assert unknown.display_arguments == {"item": "item not announced"}
     assert next_turn.raw["itemId"] == command.raw["itemId"]
     assert next_turn.display_arguments == unknown.display_arguments
