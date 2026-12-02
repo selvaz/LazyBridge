@@ -385,6 +385,54 @@ class TestFileConfinement:
         else:
             assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
+    @pytest.mark.parametrize(
+        ("tool_name", "field"),
+        [
+            ("Read", "file_path"),
+            ("Write", "file_path"),
+            ("Edit", "file_path"),
+            ("MultiEdit", "file_path"),
+            ("NotebookEdit", "notebook_path"),
+            ("Glob", "path"),
+            ("Grep", "path"),
+            ("Glob", "pattern"),
+            ("Grep", "glob"),
+        ],
+    )
+    @pytest.mark.parametrize("entry_point", ["hook", "callback"])
+    @pytest.mark.parametrize(
+        ("value", "allowed"),
+        [
+            pytest.param("~", False, id="home"),
+            pytest.param("~/fixture.py", False, id="home-slash"),
+            pytest.param(r"~\fixture.py", False, id="home-backslash"),
+            pytest.param(r"%USERPROFILE%\fixture.py", False, id="percent-variable"),
+            pytest.param("src/%HOMEPATH%/fixture.py", False, id="embedded-percent-variable"),
+            pytest.param("$HOME/fixture.py", False, id="dollar-variable"),
+            pytest.param("src/${HOME}/fixture.py", False, id="embedded-braced-variable"),
+            pytest.param("src/fixture.py", True, id="relative-path"),
+            pytest.param("src/a~b-100%$.py", True, id="literal-punctuation"),
+        ],
+    )
+    async def test_path_expansion_forms_are_confined(self, tmp_path, tool_name, field, entry_point, value, allowed):
+        sdk_options = AgentSdkClient._sdk_options(
+            self._options(tmp_path, approval_gate=lambda _: ApprovalDecision.allow())
+        )
+        arguments = {field: value}
+        if tool_name == "Grep":
+            arguments["pattern"] = r"\$HOME$"
+
+        if entry_point == "hook":
+            hook = _pre_tool_use_hook(sdk_options, tool_name)
+            result = await hook({"tool_name": tool_name, "tool_input": arguments}, None, object())
+            if allowed:
+                assert result == {}
+            else:
+                assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+        else:
+            result = await sdk_options.can_use_tool(tool_name, arguments, object())
+            assert result.behavior == ("allow" if allowed else "deny")
+
     @pytest.mark.parametrize(("tool_name", "selector"), [("Glob", "pattern"), ("Grep", "glob")])
     @pytest.mark.parametrize("entry_point", ["hook", "callback"])
     @pytest.mark.parametrize(
@@ -401,7 +449,8 @@ class TestFileConfinement:
             pytest.param("**/*.py", None, True, id="recursive"),
             pytest.param("src/*.py", None, True, id="relative"),
             pytest.param("*.py", "{inside}/src", True, id="explicit-search-base"),
-            pytest.param("../*.py", "src", True, id="parent-inside-search-base"),
+            pytest.param("*.py", "src/..", True, id="parent-in-search-base"),
+            pytest.param("../*.py", "src", False, id="parent-in-selector"),
         ],
     )
     async def test_search_selectors_are_confined(
