@@ -33,7 +33,7 @@ def read_message() -> dict:
     return json.loads(line)
 
 
-def write_message(message: dict) -> None:
+def write_message(message: object) -> None:
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
 
@@ -432,17 +432,31 @@ def main() -> None:
         sys.exit(5)
     turn_id = "turn-2" if resume_approval else "turn-1"
     turn_started_result = {"id": turn_start["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}}
-    if scenario != "id_collision":
+    if scenario == "turn_result":
+        turn_started_result["result"] = json.loads(sys.argv[2])
+    before_ack = sys.argv[3:4] == ["before_ack"]
+    if scenario == "extra_message" and before_ack:
+        write_message(json.loads(sys.argv[2]))
+    if scenario != "id_collision" and not (scenario == "terminal_message" and before_ack):
         # Real ordering: turn/start is acknowledged immediately, long before
         # the turn finishes.
         write_message(turn_started_result)
 
-    if scenario == "extra_message":
-        message = json.loads(sys.argv[2])
-        write_message(message)
-        if "id" in message:
-            reply = read_message()
-            assert reply == {"id": message["id"], "result": {"decision": "decline"}}, reply
+    if scenario == "terminal_message":
+        write_message(json.loads(sys.argv[2]))
+        sys.stdin.readline()  # Stay silent until the client tears down.
+    elif scenario in ("extra_message", "turn_result"):
+        if scenario == "extra_message" and not before_ack:
+            message = json.loads(sys.argv[2])
+            write_message(message)
+            if sys.argv[3:4] == ["probe"]:
+                # Require a later reply to give any incorrectly dispatched
+                # callbacks time to run before the turn completes.
+                message = {"id": 0, "method": "item/fileChange/requestApproval", "params": {"reason": "probe"}}
+                write_message(message)
+            if isinstance(message, dict) and isinstance(message.get("id"), (str, int)):
+                reply = read_message()
+                assert reply == {"id": message["id"], "result": {"decision": "decline"}}, reply
         write_message(
             {
                 "method": "turn/completed",

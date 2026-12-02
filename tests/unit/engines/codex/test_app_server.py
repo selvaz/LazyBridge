@@ -258,22 +258,12 @@ async def test_approval_request_without_object_params_uses_empty_payload(params)
     ("method", "params"),
     [
         ("item/agentMessage/delta", None),
-        ("turn/completed", None),
         ("thread/tokenUsage/updated", ["unexpected"]),
         ("error", None),
         ("error", {}),
-        ("error", {"willRetry": False, "error": "unexpected"}),
-        ("error", {"willRetry": False, "error": {}}),
+        ("error", {"willRetry": True, "error": "unexpected"}),
     ],
-    ids=[
-        "delta-null",
-        "completion-null",
-        "usage-list",
-        "error-null",
-        "error-empty",
-        "error-string",
-        "error-object-empty",
-    ],
+    ids=["delta-null", "usage-list", "error-null", "error-empty", "retryable-error-string"],
 )
 async def test_notifications_without_object_payloads_do_not_end_the_turn(method, params):
     progress = {"on_activity": asyncio.Event().set}
@@ -286,6 +276,97 @@ async def test_notifications_without_object_payloads_do_not_end_the_turn(method,
 
     assert result.text == "done"
     assert not progress.get("rejected")
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "timing"),
+    [
+        ("error", {"willRetry": False, "error": {}}, "after_ack"),
+        ("error", {"willRetry": False, "error": None}, "after_ack"),
+        ("error", {"willRetry": False}, "after_ack"),
+        ("error", {"willRetry": False, "error": "unexpected"}, "after_ack"),
+        ("turn/completed", {}, "after_ack"),
+        ("turn/completed", None, "after_ack"),
+        ("turn/completed", {"turn": "unexpected"}, "before_ack"),
+    ],
+    ids=["error-empty", "error-null", "error-missing", "error-string", "turn-missing", "params-null", "before-ack"],
+)
+async def test_malformed_terminal_message_fails_before_timeout(method, params, timing):
+    progress = {}
+    message = {"method": method, "params": params}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "terminal_message", json.dumps(message), timing))
+    with pytest.raises(CodexTurnUncertain, match=f"outcome is unknown: malformed terminal {method}") as exc:
+        await asyncio.wait_for(
+            client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool, progress=progress),
+            timeout=_TIMEOUT,
+        )
+
+    assert exc.value.thread_id == "thread-1"
+    assert exc.value.turn_id == ("turn-1" if timing == "after_ack" else None)
+    assert progress["turn_sent"] is True
+    assert not progress.get("rejected")
+
+
+@pytest.mark.parametrize("message", [[], "unexpected", None], ids=["list", "string", "null"])
+async def test_non_object_json_message_is_skipped(message):
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message)))
+    result = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool),
+        timeout=_TIMEOUT,
+    )
+    assert result.text == "done"
+
+
+@pytest.mark.parametrize("result", [["unexpected"], {"turn": "unexpected"}], ids=["result-list", "turn-string"])
+async def test_turn_start_reply_tolerates_non_object_result_fields(result):
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "turn_result", json.dumps(result)))
+    turn = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool),
+        timeout=_TIMEOUT,
+    )
+    assert turn.text == "done"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"method": "item/tool/call", "params": {"tool": "unexpected"}},
+        {"id": [], "method": "item/tool/call", "params": {"tool": "unexpected"}},
+        {"method": "item/fileChange/requestApproval"},
+        {"id": {}, "method": "item/fileChange/requestApproval"},
+    ],
+    ids=["tool-missing", "tool-list", "approval-missing", "approval-object"],
+)
+async def test_message_without_a_valid_request_id_is_skipped(message):
+    tools = []
+    approvals = []
+
+    async def on_tool_call(tool, arguments):
+        tools.append(tool)
+        return {"success": True}
+
+    async def gate(request):
+        approvals.append(request.reason)
+        return ApprovalDecision.deny("Test gate")
+
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message), "probe"))
+    result = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=on_tool_call, approval_gate=gate),
+        timeout=_TIMEOUT,
+    )
+    assert result.text == "done"
+    assert tools == []
+    assert approvals == ["probe"]
+
+
+async def test_response_with_unhashable_id_is_skipped_before_ack():
+    message = {"id": [], "result": {}}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message), "before_ack"))
+    result = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool),
+        timeout=_TIMEOUT,
+    )
+    assert result.text == "done"
 
 
 @pytest.mark.parametrize("error", ["unexpected", {}], ids=["string", "empty"])
