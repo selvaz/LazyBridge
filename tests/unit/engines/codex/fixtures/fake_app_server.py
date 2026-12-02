@@ -238,6 +238,10 @@ def resume_main(scenario: str) -> None:
         write_message({"id": turn_start["id"], "error": {"code": -32602, "message": "invalid review target"}})
         return
 
+    if scenario == "malformed_error_response":
+        write_message({"id": turn_start["id"], "error": json.loads(sys.argv[2])})
+        return
+
     if scenario == "resume_completed_before_ack":
         # OUR completion outrunning its own acknowledgement. Dropping it hangs
         # the call until timeout and then reports a turn that demonstrably
@@ -331,6 +335,7 @@ def main() -> None:
         "resume_usage_before_ack",
         "resume_completed_before_ack",
         "rejects_the_turn",
+        "malformed_error_response",
     ):
         resume_main(scenario)
         return
@@ -432,7 +437,21 @@ def main() -> None:
         # the turn finishes.
         write_message(turn_started_result)
 
-    if scenario == "approval_item_context" and sys.argv[2] == "malformed":
+    if scenario == "extra_message":
+        message = json.loads(sys.argv[2])
+        write_message(message)
+        if "id" in message:
+            reply = read_message()
+            assert reply == {"id": message["id"], "result": {"decision": "decline"}}, reply
+        write_message(
+            {
+                "method": "turn/completed",
+                "params": {
+                    "turn": {"id": turn_id, "status": "completed", "items": [{"type": "agentMessage", "text": "done"}]}
+                },
+            }
+        )
+    elif scenario == "approval_item_context" and sys.argv[2] == "malformed":
         malformed_approval_item(turn_id, json.loads(sys.argv[3]))
     elif scenario == "approval_item_context":
         approval_item_context(turn_id, resume=resume_approval, legacy=sys.argv[2] == "legacy")
