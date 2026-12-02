@@ -259,11 +259,9 @@ async def test_approval_request_without_object_params_uses_empty_payload(params)
     [
         ("item/agentMessage/delta", None),
         ("thread/tokenUsage/updated", ["unexpected"]),
-        ("error", None),
-        ("error", {}),
         ("error", {"willRetry": True, "error": "unexpected"}),
     ],
-    ids=["delta-null", "usage-list", "error-null", "error-empty", "retryable-error-string"],
+    ids=["delta-null", "usage-list", "retryable-error-string"],
 )
 async def test_notifications_without_object_payloads_do_not_end_the_turn(method, params):
     progress = {"on_activity": asyncio.Event().set}
@@ -285,11 +283,27 @@ async def test_notifications_without_object_payloads_do_not_end_the_turn(method,
         ("error", {"willRetry": False, "error": None}, "after_ack"),
         ("error", {"willRetry": False}, "after_ack"),
         ("error", {"willRetry": False, "error": "unexpected"}, "after_ack"),
+        ("error", {"error": {}}, "after_ack"),
+        ("error", {}, "after_ack"),
+        ("error", None, "after_ack"),
+        ("error", {"willRetry": "true"}, "after_ack"),
         ("turn/completed", {}, "after_ack"),
         ("turn/completed", None, "after_ack"),
         ("turn/completed", {"turn": "unexpected"}, "before_ack"),
     ],
-    ids=["error-empty", "error-null", "error-missing", "error-string", "turn-missing", "params-null", "before-ack"],
+    ids=[
+        "error-empty",
+        "error-null",
+        "error-missing",
+        "error-string",
+        "retry-missing-empty-error",
+        "retry-missing-missing-error",
+        "retry-missing-null-params",
+        "retry-string",
+        "turn-missing",
+        "params-null",
+        "before-ack",
+    ],
 )
 async def test_malformed_terminal_message_fails_before_timeout(method, params, timing):
     progress = {}
