@@ -93,6 +93,10 @@ _WINDOWS_EXIT_MEANINGS = {
 _NON_OUTPUT_ITEM_TYPES = frozenset({"userMessage", "reasoning"})
 
 
+def _as_dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _is_agent_output(message: dict[str, Any]) -> bool:
     """True when a notification shows the agent acted or produced output.
 
@@ -104,7 +108,7 @@ def _is_agent_output(message: dict[str, Any]) -> bool:
     method = message.get("method")
     if not isinstance(method, str) or not method.startswith("item/"):
         return False
-    item = (message.get("params") or {}).get("item")
+    item = _as_dict(message.get("params")).get("item")
     if isinstance(item, dict):
         item_type = item.get("type")
         return not isinstance(item_type, str) or item_type not in _NON_OUTPUT_ITEM_TYPES
@@ -340,18 +344,15 @@ class _Attempt:
 
 
 class CodexTurnUncertain(UncertainOutcomeError):
-    """A turn on a **durable** thread failed after the server accepted it.
+    """A submitted turn may have run, but its outcome is unknown.
 
-    ``turn/start`` is not idempotent: once the App Server has acknowledged it,
-    a dropped connection leaves the turn possibly committed to the thread's
-    rollout — possibly with tool side effects already performed. Replaying the
-    prompt would duplicate it. This error is deliberately *not* in
-    :data:`~lazybridge.engines.codex.engine._TRANSIENT_ERROR_TYPES`, so the
-    engine surfaces "outcome unknown" instead of retrying blind. Resume the
-    thread and inspect it before deciding.
+    Replaying the prompt could duplicate tool side effects or commit another
+    turn to a durable thread. The engine surfaces this error without retrying.
+    Resume a durable thread and inspect it before deciding.
 
-    Ephemeral threads never raise this: nothing survives the subprocess, so a
-    retry is a clean restart.
+    Ordinary transport failures on ungoverned ephemeral threads allow a clean
+    restart. Malformed terminal notifications leave the outcome uncertain on
+    either kind of thread.
     """
 
     def __init__(self, message: str, *, thread_id: str, turn_id: str | None) -> None:
@@ -971,7 +972,7 @@ class CodexAppServerClient:
             return result
 
         def fail_waiters(exc: BaseException) -> None:
-            """Wake the active RPC waiter, or the turn waiter, after reader failure."""
+            """Fail the active RPC waiter or the turn completion waiter."""
             unresolved = [future for future in pending.values() if not future.done()]
             pending.clear()
             for future in unresolved:
@@ -985,6 +986,18 @@ class CodexAppServerClient:
                     completed.cancel()
                 else:
                     completed.set_exception(exc)
+
+        def uncertain_turn(details: str) -> CodexTurnUncertain:
+            recovery = (
+                "Inspect the workspace before retrying."
+                if ephemeral
+                else f"Resume thread {active_thread} and inspect it before retrying."
+            )
+            return CodexTurnUncertain(
+                f"Turn was submitted but its outcome is unknown: {details}. {recovery}",
+                thread_id=active_thread,
+                turn_id=turn_id,
+            )
 
         #: Server-initiated requests (tool calls, approvals) being served. They
         #: run off the reader so it keeps draining stdout — and so notices EOF,
@@ -1043,18 +1056,27 @@ class CodexAppServerClient:
             try:
                 while line := await process.stdout.readline():
                     message = json.loads(line)
-                    method = message.get("method")
-                    item_announcement = method in ("item/started", "item/completed", "item/fileChange/patchUpdated")
-                    if item_announcement and not isinstance(message.get("params"), dict):
+                    if not isinstance(message, dict):
                         continue
+                    method = message.get("method")
+                    request_id = message.get("id")
+                    tool_request = method == "item/tool/call"
+                    approval_request = method in (
+                        "item/commandExecution/requestApproval",
+                        "item/fileChange/requestApproval",
+                        "item/permissions/requestApproval",
+                    )
+                    if (tool_request or approval_request) and type(request_id) not in (str, int):
+                        continue
+                    raw_params = message.get("params")
+                    item_announcement = method in ("item/started", "item/completed", "item/fileChange/patchUpdated")
+                    if item_announcement and not isinstance(raw_params, dict):
+                        continue
+                    params = _as_dict(raw_params)
                     if progress is not None and _is_agent_output(message):
                         progress["output_item_observed"] = True
                     if turn_sent and method is not None and progress is not None:
-                        params = message.get("params") or {}
-                        turn_info = params.get("turn")
-                        incoming_turn = params.get("turnId") or (
-                            turn_info.get("id") if isinstance(turn_info, dict) else None
-                        )
+                        incoming_turn = params.get("turnId") or _as_dict(params.get("turn")).get("id")
                         incoming_thread = params.get("threadId")
                         on_activity = progress.get("on_activity")
                         if (
@@ -1069,10 +1091,13 @@ class CodexAppServerClient:
                         # matters: the App Server numbers its requests to us from
                         # 0 with a separate counter, so an ``item/tool/call`` id
                         # can collide with a still-pending client request id.
-                        if message.get("id") == turn_request_id and "error" not in message:
+                        if type(request_id) is not int:
+                            continue
+                        if request_id == turn_request_id and "error" not in message:
                             # Learn our turn's id here, in message order, so
                             # every later notification can be attributed...
-                            turn_id = ((message.get("result") or {}).get("turn") or {}).get("id")
+                            result = _as_dict(message.get("result"))
+                            turn_id = _as_dict(result.get("turn")).get("id")
                             # ...and settle anything that arrived before it.
                             # A completion can outrun its own acknowledgement;
                             # dropping it would hang the call until timeout and
@@ -1093,24 +1118,28 @@ class CodexAppServerClient:
                                 if match is not None:
                                     completed.set_result(match)
                             held_completions.clear()
-                        future = pending.pop(message.get("id"), None)
+                        future = pending.pop(request_id, None)
                         if future is not None and not future.done():
                             if "error" in message:
+                                error = _as_dict(message["error"])
+                                if not error:
+                                    # An unreadable reply leaves the turn's outcome unknown.
+                                    future.set_exception(RuntimeError("Codex App Server error"))
+                                    continue
                                 # Recorded HERE, as the rejection is read —
                                 # not where it is caught. Between the two the
                                 # awaiting task can be cancelled, and the fact
                                 # "this turn never ran" would be lost with it.
-                                if progress is not None and message.get("id") == turn_request_id:
+                                if progress is not None and request_id == turn_request_id:
                                     progress["rejected"] = True
                                 future.set_exception(
-                                    CodexRequestRejected(message["error"].get("message", "Codex App Server error"))
+                                    CodexRequestRejected(error.get("message", "Codex App Server error"))
                                 )
                             else:
                                 future.set_result(message.get("result", {}))
                     elif item_announcement:
                         if not turn_sent or completed.done():
                             continue
-                        params = message.get("params", {})
                         incoming_thread = params.get("threadId")
                         incoming_turn = params.get("turnId")
                         if (
@@ -1122,14 +1151,12 @@ class CodexAppServerClient:
                         if method == "item/fileChange/patchUpdated":
                             item = {"type": "fileChange", "id": params.get("itemId"), "changes": params.get("changes")}
                         else:
-                            item = params.get("item")
-                        if isinstance(item, dict) and isinstance(item_id := item.get("id"), str) and item_id:
+                            item = _as_dict(params.get("item"))
+                        if isinstance(item_id := item.get("id"), str) and item_id:
                             item_summaries[incoming_thread, incoming_turn, item_id] = _approval_item_summary(item)
-                    elif method == "item/tool/call":
+                    elif tool_request:
                         if progress is not None:
                             progress["tool_call_observed"] = True
-                        params = message["params"]
-                        request_id = message["id"]
 
                         async def run_tool(params: dict[str, Any] = params, request_id: Any = request_id) -> None:
                             try:
@@ -1143,13 +1170,7 @@ class CodexAppServerClient:
                             await respond(request_id, result)
 
                         spawn_client_task(run_tool())
-                    elif method in {
-                        "item/commandExecution/requestApproval",
-                        "item/fileChange/requestApproval",
-                        "item/permissions/requestApproval",
-                    }:
-                        params = message.get("params", {})
-                        request_id = message["id"]
+                    elif approval_request:
                         if method == "item/commandExecution/requestApproval":
                             kind, name = "command", "codex-shell"
                         elif method == "item/fileChange/requestApproval":
@@ -1157,10 +1178,16 @@ class CodexAppServerClient:
                         else:
                             kind, name = "permissions", "sandbox permissions"
 
-                        item_key = (params.get("threadId"), params.get("turnId"), params.get("itemId"))
+                        thread_part, turn_part, item_part = (
+                            params.get("threadId"),
+                            params.get("turnId"),
+                            params.get("itemId"),
+                        )
                         display_arguments = {"item": "item not announced"}
-                        if all(isinstance(part, str) for part in item_key) and item_key in item_summaries:
-                            display_arguments = item_summaries[item_key] or {"item": "item shape not recognised"}
+                        if isinstance(thread_part, str) and isinstance(turn_part, str) and isinstance(item_part, str):
+                            item_key = (thread_part, turn_part, item_part)
+                            if item_key in item_summaries:
+                                display_arguments = item_summaries[item_key] or {"item": "item shape not recognised"}
 
                         async def run_approval(
                             params: dict[str, Any] = params,
@@ -1205,7 +1232,7 @@ class CodexAppServerClient:
 
                         spawn_client_task(run_approval())
                     elif method == "item/agentMessage/delta":
-                        delta = message.get("params", {}).get("delta", "")
+                        delta = params.get("delta", "")
                         if delta and on_text:
                             # Awaited so a slow consumer (bounded queue in
                             # CodexEngine.stream()) applies backpressure all the
@@ -1223,8 +1250,7 @@ class CodexAppServerClient:
                         # 30292 after turn 2). Hence the baseline below, and
                         # the ``turnId`` filter: notifications tagged with an
                         # older turn are history, not this turn's cost.
-                        params = message.get("params", {})
-                        total = params.get("tokenUsage", {}).get("total")
+                        total = _as_dict(params.get("tokenUsage")).get("total")
                         if isinstance(total, dict):
                             # Recorded under its own turn id and attributed
                             # later: classifying it now would have to guess
@@ -1232,28 +1258,30 @@ class CodexAppServerClient:
                             # response.
                             totals[str(params.get("turnId"))] = total
                     elif method == "error" and not completed.done():
-                        params = message.get("params", {})
-                        if not params.get("willRetry"):
-                            # A terminal error notification is the server
-                            # *telling* us the turn failed — a usage limit, a
-                            # refused request. Definitive, like a JSON-RPC
-                            # rejection, so it must not be dressed up as "the
-                            # turn may have run": seen live as "You've hit your
-                            # usage limit" reported as an uncertain turn.
-                            if progress is not None:
-                                progress["rejected"] = True
-                            completed.set_exception(
-                                CodexRequestRejected(params.get("error", {}).get("message", "Codex App Server error"))
-                            )
+                        if params.get("willRetry") is True:
+                            continue
+                        error = _as_dict(params.get("error"))
+                        if not error:
+                            if turn_sent:
+                                fail_waiters(uncertain_turn("malformed terminal error notification"))
+                            continue
+                        # A terminal error notification with error details is
+                        # the server telling us the turn failed, like a JSON-RPC rejection.
+                        if progress is not None:
+                            progress["rejected"] = True
+                        completed.set_exception(CodexRequestRejected(error.get("message", "Codex App Server error")))
                     elif method == "turn/completed" and not completed.done():
                         # Only *our* turn completes the run. On a resumed
                         # thread the server can replay notifications for turns
                         # that finished long ago; taking the first one would
                         # return a previous answer as this call's result.
-                        turn = message["params"]["turn"]
-                        incoming = turn.get("id")
                         if not turn_sent:
-                            continue  # nothing before we asked can be ours
+                            continue
+                        turn = _as_dict(params.get("turn"))
+                        if not turn:
+                            fail_waiters(uncertain_turn("malformed terminal turn/completed notification"))
+                            continue
+                        incoming = turn.get("id")
                         if turn_id is not None:
                             # Our id is known: require a match, unless the
                             # server sent no id at all (older fixtures do).
@@ -1392,21 +1420,15 @@ class CodexAppServerClient:
                 # ``progress["rejected"]`` was already recorded by the reader,
                 # where a cancellation cannot lose it.
                 raise
+            except CodexTurnUncertain:
+                raise
             except Exception as exc:
                 if ephemeral and policy_launch is None:
                     raise  # nothing survives the subprocess: a retry is clean
-                recovery = (
-                    "Inspect the workspace before retrying."
-                    if ephemeral
-                    else f"Resume thread {active_thread} and inspect it before retrying."
-                )
-                raise CodexTurnUncertain(
-                    f"Turn was accepted but its outcome is unknown: {exc}. {recovery}",
-                    thread_id=active_thread,
-                    turn_id=turn_id,
-                ) from exc
+                raise uncertain_turn(str(exc)) from exc
             if turn.get("status") != "completed":
-                raise RuntimeError(turn.get("error", {}).get("message", f"Codex turn {turn.get('status')}"))
+                error = _as_dict(turn.get("error"))
+                raise RuntimeError(error.get("message", f"Codex turn {turn.get('status')}"))
             # Ours by id; the baseline is the largest total reported for any
             # other turn (they are cumulative, so the largest is the state
             # immediately before this turn began).

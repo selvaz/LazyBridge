@@ -33,7 +33,7 @@ def read_message() -> dict:
     return json.loads(line)
 
 
-def write_message(message: dict) -> None:
+def write_message(message: object) -> None:
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
 
@@ -238,6 +238,10 @@ def resume_main(scenario: str) -> None:
         write_message({"id": turn_start["id"], "error": {"code": -32602, "message": "invalid review target"}})
         return
 
+    if scenario == "malformed_error_response":
+        write_message({"id": turn_start["id"], "error": json.loads(sys.argv[2])})
+        return
+
     if scenario == "resume_completed_before_ack":
         # OUR completion outrunning its own acknowledgement. Dropping it hangs
         # the call until timeout and then reports a turn that demonstrably
@@ -331,6 +335,7 @@ def main() -> None:
         "resume_usage_before_ack",
         "resume_completed_before_ack",
         "rejects_the_turn",
+        "malformed_error_response",
     ):
         resume_main(scenario)
         return
@@ -427,12 +432,40 @@ def main() -> None:
         sys.exit(5)
     turn_id = "turn-2" if resume_approval else "turn-1"
     turn_started_result = {"id": turn_start["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}}
-    if scenario != "id_collision":
+    if scenario == "turn_result":
+        turn_started_result["result"] = json.loads(sys.argv[2])
+    before_ack = sys.argv[3:4] == ["before_ack"]
+    if scenario == "extra_message" and before_ack:
+        write_message(json.loads(sys.argv[2]))
+    if scenario != "id_collision" and not (scenario == "terminal_message" and before_ack):
         # Real ordering: turn/start is acknowledged immediately, long before
         # the turn finishes.
         write_message(turn_started_result)
 
-    if scenario == "approval_item_context" and sys.argv[2] == "malformed":
+    if scenario == "terminal_message":
+        write_message(json.loads(sys.argv[2]))
+        sys.stdin.readline()  # Stay silent until the client tears down.
+    elif scenario in ("extra_message", "turn_result"):
+        if scenario == "extra_message" and not before_ack:
+            message = json.loads(sys.argv[2])
+            write_message(message)
+            if sys.argv[3:4] == ["probe"]:
+                # Require a later reply to give any incorrectly dispatched
+                # callbacks time to run before the turn completes.
+                message = {"id": 0, "method": "item/fileChange/requestApproval", "params": {"reason": "probe"}}
+                write_message(message)
+            if isinstance(message, dict) and isinstance(message.get("id"), (str, int)):
+                reply = read_message()
+                assert reply == {"id": message["id"], "result": {"decision": "decline"}}, reply
+        write_message(
+            {
+                "method": "turn/completed",
+                "params": {
+                    "turn": {"id": turn_id, "status": "completed", "items": [{"type": "agentMessage", "text": "done"}]}
+                },
+            }
+        )
+    elif scenario == "approval_item_context" and sys.argv[2] == "malformed":
         malformed_approval_item(turn_id, json.loads(sys.argv[3]))
     elif scenario == "approval_item_context":
         approval_item_context(turn_id, resume=resume_approval, legacy=sys.argv[2] == "legacy")

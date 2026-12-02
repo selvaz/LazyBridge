@@ -232,6 +232,168 @@ def test_a_failed_turn_status_raises_with_the_reported_message():
         asyncio.run(asyncio.wait_for(run(), timeout=_TIMEOUT))
 
 
+@pytest.mark.parametrize("params", [["unexpected"], "unexpected", {}], ids=["list", "string", "empty"])
+async def test_approval_request_without_object_params_uses_empty_payload(params):
+    seen = []
+
+    async def gate(request):
+        seen.append(request)
+        return ApprovalDecision.deny("Missing details")
+
+    message = {"id": 0, "method": "item/fileChange/requestApproval", "params": params}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message)))
+    result = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool, approval_gate=gate),
+        timeout=_TIMEOUT,
+    )
+
+    assert result.text == "done"
+    (request,) = seen
+    assert request.name == "file changes"
+    assert request.arguments == request.raw == {}
+    assert request.display_arguments == {"item": "item not announced"}
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("item/agentMessage/delta", None),
+        ("thread/tokenUsage/updated", ["unexpected"]),
+        ("error", {"willRetry": True, "error": "unexpected"}),
+    ],
+    ids=["delta-null", "usage-list", "retryable-error-string"],
+)
+async def test_notifications_without_object_payloads_do_not_end_the_turn(method, params):
+    progress = {"on_activity": asyncio.Event().set}
+    message = {"method": method, "params": params}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message)))
+    result = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool, progress=progress),
+        timeout=_TIMEOUT,
+    )
+
+    assert result.text == "done"
+    assert not progress.get("rejected")
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "timing"),
+    [
+        ("error", {"willRetry": False, "error": {}}, "after_ack"),
+        ("error", {"willRetry": False, "error": None}, "after_ack"),
+        ("error", {"willRetry": False}, "after_ack"),
+        ("error", {"willRetry": False, "error": "unexpected"}, "after_ack"),
+        ("error", {"error": {}}, "after_ack"),
+        ("error", {}, "after_ack"),
+        ("error", None, "after_ack"),
+        ("error", {"willRetry": "true"}, "after_ack"),
+        ("turn/completed", {}, "after_ack"),
+        ("turn/completed", None, "after_ack"),
+        ("turn/completed", {"turn": "unexpected"}, "before_ack"),
+    ],
+    ids=[
+        "error-empty",
+        "error-null",
+        "error-missing",
+        "error-string",
+        "retry-missing-empty-error",
+        "retry-missing-missing-error",
+        "retry-missing-null-params",
+        "retry-string",
+        "turn-missing",
+        "params-null",
+        "before-ack",
+    ],
+)
+async def test_malformed_terminal_message_fails_before_timeout(method, params, timing):
+    progress = {}
+    message = {"method": method, "params": params}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "terminal_message", json.dumps(message), timing))
+    with pytest.raises(CodexTurnUncertain, match=f"outcome is unknown: malformed terminal {method}") as exc:
+        await asyncio.wait_for(
+            client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool, progress=progress),
+            timeout=_TIMEOUT,
+        )
+
+    assert exc.value.thread_id == "thread-1"
+    assert exc.value.turn_id == ("turn-1" if timing == "after_ack" else None)
+    assert progress["turn_sent"] is True
+    assert not progress.get("rejected")
+
+
+@pytest.mark.parametrize("message", [[], "unexpected", None], ids=["list", "string", "null"])
+async def test_non_object_json_message_is_skipped(message):
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message)))
+    result = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool),
+        timeout=_TIMEOUT,
+    )
+    assert result.text == "done"
+
+
+@pytest.mark.parametrize("result", [["unexpected"], {"turn": "unexpected"}], ids=["result-list", "turn-string"])
+async def test_turn_start_reply_tolerates_non_object_result_fields(result):
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "turn_result", json.dumps(result)))
+    turn = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool),
+        timeout=_TIMEOUT,
+    )
+    assert turn.text == "done"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"method": "item/tool/call", "params": {"tool": "unexpected"}},
+        {"id": [], "method": "item/tool/call", "params": {"tool": "unexpected"}},
+        {"method": "item/fileChange/requestApproval"},
+        {"id": {}, "method": "item/fileChange/requestApproval"},
+    ],
+    ids=["tool-missing", "tool-list", "approval-missing", "approval-object"],
+)
+async def test_message_without_a_valid_request_id_is_skipped(message):
+    tools = []
+    approvals = []
+
+    async def on_tool_call(tool, arguments):
+        tools.append(tool)
+        return {"success": True}
+
+    async def gate(request):
+        approvals.append(request.reason)
+        return ApprovalDecision.deny("Test gate")
+
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message), "probe"))
+    result = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=on_tool_call, approval_gate=gate),
+        timeout=_TIMEOUT,
+    )
+    assert result.text == "done"
+    assert tools == []
+    assert approvals == ["probe"]
+
+
+async def test_response_with_unhashable_id_is_skipped_before_ack():
+    message = {"id": [], "result": {}}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message), "before_ack"))
+    result = await asyncio.wait_for(
+        client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool),
+        timeout=_TIMEOUT,
+    )
+    assert result.text == "done"
+
+
+@pytest.mark.parametrize("error", ["unexpected", {}], ids=["string", "empty"])
+async def test_failed_turn_without_object_error_reports_its_status(error):
+    message = {"method": "turn/completed", "params": {"turn": {"status": "failed", "error": error}}}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message)))
+    with pytest.raises(RuntimeError, match=r"^Codex turn failed$"):
+        await asyncio.wait_for(
+            client.run(prompt="go", model=None, cwd=None, dynamic_tools=[], on_tool_call=_call_tool),
+            timeout=_TIMEOUT,
+        )
+
+
 def test_developer_instructions_are_sent_on_thread_start():
     async def run():
         client = CodexAppServerClient(command=(sys.executable, FIXTURE, "developer_instructions"))
@@ -765,6 +927,35 @@ def test_a_rejected_turn_is_recorded_as_not_having_run():
     assert progress["thread_id"] == "thread-1"
     assert progress["turn_sent"] is True
     assert progress["rejected"] is True
+
+
+@pytest.mark.parametrize("error", ["unexpected", {}], ids=["string", "empty"])
+async def test_turn_start_response_without_object_error_leaves_outcome_unknown(error):
+    progress = {}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "malformed_error_response", json.dumps(error)))
+    with pytest.raises(CodexTurnUncertain, match="outcome is unknown: Codex App Server error"):
+        await asyncio.wait_for(
+            client.run(
+                prompt="carry on",
+                model=None,
+                cwd="C:/work/project",
+                dynamic_tools=[
+                    {
+                        "type": "function",
+                        "name": "get_quote",
+                        "description": "d",
+                        "inputSchema": _QuoteTool._Def.parameters,
+                    }
+                ],
+                on_tool_call=_call_tool,
+                thread_id="thread-1",
+                progress=progress,
+            ),
+            timeout=_TIMEOUT,
+        )
+
+    assert progress["turn_sent"] is True
+    assert not progress.get("rejected")
 
 
 # --------------------------------------------------------------------------- #
