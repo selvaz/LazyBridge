@@ -1178,10 +1178,16 @@ class CodexAppServerClient:
                         else:
                             kind, name = "permissions", "sandbox permissions"
 
-                        item_key = (params.get("threadId"), params.get("turnId"), params.get("itemId"))
+                        thread_part, turn_part, item_part = (
+                            params.get("threadId"),
+                            params.get("turnId"),
+                            params.get("itemId"),
+                        )
                         display_arguments = {"item": "item not announced"}
-                        if all(isinstance(part, str) for part in item_key) and item_key in item_summaries:
-                            display_arguments = item_summaries[item_key] or {"item": "item shape not recognised"}
+                        if isinstance(thread_part, str) and isinstance(turn_part, str) and isinstance(item_part, str):
+                            item_key = (thread_part, turn_part, item_part)
+                            if item_key in item_summaries:
+                                display_arguments = item_summaries[item_key] or {"item": "item shape not recognised"}
 
                         async def run_approval(
                             params: dict[str, Any] = params,
