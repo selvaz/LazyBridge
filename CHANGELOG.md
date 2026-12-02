@@ -10,6 +10,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Enforce Claude Code file roots on Glob patterns and Grep glob filters as well as their search paths.
+- Reject home-directory and environment-variable expansion in Claude Code's confined file arguments.
 
 ## [1.11.1] - 2026-11-28
 

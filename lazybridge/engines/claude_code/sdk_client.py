@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import warnings
@@ -45,6 +46,7 @@ SYSTEM_PROMPT_FILE_THRESHOLD = 8_000
 _CLOSE_GRACE = 0.5
 _KILL_TIMEOUT = 10.0
 _INITIALIZED = object()
+_PATH_VARIABLE = re.compile(r"%[^%/\\]+%|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
 
 
 def _kill_tree(process: Any) -> None:
@@ -634,10 +636,19 @@ class AgentSdkClient(ClaudeSdkClient):
 
         def file_access_allowed(name: object, arguments: dict[str, Any]) -> bool:
             selector_key = {"Glob": "pattern", "Grep": "glob"}.get(name) if isinstance(name, str) else None
-            if selector_key:
-                path = arguments.get("path") or "."
-            else:
-                path = arguments.get("file_path") or arguments.get("notebook_path") or arguments.get("path") or "."
+            path_keys = ("path",) if selector_key else ("file_path", "notebook_path", "path")
+            paths = tuple(arguments.get(key) for key in path_keys)
+            selector = arguments.get(selector_key) if selector_key else None
+            if name == "Grep" and isinstance(selector, str):
+                selector = selector.removeprefix("!")
+
+            # The CLI can expand these values after the hook has checked them.
+            if any(
+                isinstance(value, str) and (value.startswith("~") or _PATH_VARIABLE.search(value))
+                for value in (*paths, selector)
+            ):
+                return False
+            path = next((value for value in paths if value), ".")
             if not isinstance(path, str):
                 return False
 
@@ -646,34 +657,18 @@ class AgentSdkClient(ClaudeSdkClient):
                 if not any(base.is_relative_to(root) for root in roots):
                     return False
 
-                selector = arguments.get(selector_key) if selector_key else None
                 if selector is None:
                     return True
                 if not isinstance(selector, str) or "\0" in selector:
                     return False
-                if name == "Grep":
-                    selector = selector.removeprefix("!")
                 windows_pattern = PureWindowsPath(selector)
-                if windows_pattern.drive or selector.startswith(("\\", "//")):
-                    return False
-                if os.name != "nt" and "\\" in selector and ".." in windows_pattern.parts:
+                if windows_pattern.drive or selector.startswith(("\\", "//")) or ".." in windows_pattern.parts:
                     return False
 
-                # Resolve only the literal prefix so wildcard characters never reach the filesystem.
-                pattern = Path(selector)
-                parts = pattern.parts[1:] if pattern.anchor else pattern.parts
-                candidate = cwd / pattern.anchor if pattern.anchor else base
-                for index, part in enumerate(parts):
-                    if any(char in part for char in "*?[{"):
-                        if ".." in parts[index + 1 :]:
-                            return False
-                        break
-                    if part == "..":
-                        candidate = candidate.resolve().parent
-                        if not any(candidate.is_relative_to(root) for root in roots):
-                            return False
-                    else:
-                        candidate /= part
+                # Resolve the literal prefix to catch symlinks and junctions.
+                magic = re.search(r"[*?\[{]", selector)
+                prefix = Path(os.path.dirname(selector[: magic.start()]) if magic else selector)
+                candidate = (cwd if prefix.anchor else base) / prefix
                 return any(candidate.resolve().is_relative_to(root) for root in roots)
             except (OSError, RuntimeError, ValueError):
                 return False
