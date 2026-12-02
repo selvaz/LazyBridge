@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import warnings
@@ -20,7 +21,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, cast, get_args
 
 from lazybridge._asyncbridge import abandoned_tasks
@@ -45,6 +46,7 @@ SYSTEM_PROMPT_FILE_THRESHOLD = 8_000
 _CLOSE_GRACE = 0.5
 _KILL_TIMEOUT = 10.0
 _INITIALIZED = object()
+_PATH_VARIABLE = re.compile(r"%[^%/\\]+%|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
 
 
 def _kill_tree(process: Any) -> None:
@@ -629,13 +631,47 @@ class AgentSdkClient(ClaudeSdkClient):
             allowed.extend(f"mcp__{options.mcp_server_name}__{item.name}" for item in options.mcp_tools)
 
         roots = tuple(Path(root).resolve() for root in options.file_roots)
+        cwd = Path(options.cwd or ".")
+        file_tools = ("Read", "Glob", "Grep", "Edit", "MultiEdit", "Write", "NotebookEdit")
 
-        def allowed_path(value: object) -> bool:
-            if not isinstance(value, str) or not roots:
+        def file_access_allowed(name: object, arguments: dict[str, Any]) -> bool:
+            selector_key = {"Glob": "pattern", "Grep": "glob"}.get(name) if isinstance(name, str) else None
+            path_keys = ("path",) if selector_key else ("file_path", "notebook_path", "path")
+            paths = tuple(arguments.get(key) for key in path_keys)
+            selector = arguments.get(selector_key) if selector_key else None
+            if name == "Grep" and isinstance(selector, str):
+                selector = selector.removeprefix("!")
+
+            # The CLI can expand these values after the hook has checked them.
+            if any(
+                isinstance(value, str) and (value.startswith("~") or _PATH_VARIABLE.search(value))
+                for value in (*paths, selector)
+            ):
                 return False
-            path = Path(value)
-            resolved = (Path(options.cwd) / path if not path.is_absolute() and options.cwd else path).resolve()
-            return any(resolved.is_relative_to(root) for root in roots)
+            path = next((value for value in paths if value), ".")
+            if not isinstance(path, str):
+                return False
+
+            try:
+                base = (cwd / path).resolve()
+                if not any(base.is_relative_to(root) for root in roots):
+                    return False
+
+                if selector is None:
+                    return True
+                if not isinstance(selector, str) or "\0" in selector:
+                    return False
+                windows_pattern = PureWindowsPath(selector)
+                if windows_pattern.drive or selector.startswith(("\\", "//")) or ".." in windows_pattern.parts:
+                    return False
+
+                # Resolve the literal prefix to catch symlinks and junctions.
+                magic = re.search(r"[*?\[{]", selector)
+                prefix = Path(os.path.dirname(selector[: magic.start()]) if magic else selector)
+                candidate = (cwd if prefix.anchor else base) / prefix
+                return any(candidate.resolve().is_relative_to(root) for root in roots)
+            except (OSError, RuntimeError, ValueError):
+                return False
 
         async def confine_file_access(
             input_data: HookInput, tool_use_id: str | None, context: HookContext
@@ -658,20 +694,22 @@ class AgentSdkClient(ClaudeSdkClient):
             # ``PreToolUse`` matcher only, where ``tool_input`` is always the
             # tool's argument mapping.
             arguments = cast("dict[str, Any]", input_data.get("tool_input") or {})
-            path = arguments.get("file_path") or arguments.get("notebook_path") or arguments.get("path") or options.cwd
-            if allowed_path(path):
+            if file_access_allowed(input_data.get("tool_name"), arguments):
                 return {}
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
                     "permissionDecisionReason": (
-                        f"{path!r} is outside ClaudeCodeEngine.file_roots ({', '.join(str(root) for root in roots)})"
+                        f"File access is outside ClaudeCodeEngine.file_roots ({', '.join(str(root) for root in roots)})"
                     ),
                 }
             }
 
         async def can_use_tool(name: str, arguments: dict[str, Any], context: Any) -> Any:
+            if roots and name in file_tools and not file_access_allowed(name, arguments):
+                return PermissionResultDeny(message="File access is outside ClaudeCodeEngine.file_roots")
+
             # In the compatibility profile MCP tools are pre-approved and do
             # not reach this callback. Gated profiles deliberately omit those
             # allow rules, so application tools and unmatched built-ins share
@@ -705,8 +743,7 @@ class AgentSdkClient(ClaudeSdkClient):
             if name in {"WebSearch", "WebFetch"}:
                 return PermissionResultAllow()
             if name in {"Read", "Glob", "Grep"}:
-                path = arguments.get("file_path") or arguments.get("path") or options.cwd
-                if allowed_path(path):
+                if roots:
                     return PermissionResultAllow()
                 return PermissionResultDeny(message="File access is outside ClaudeCodeEngine.file_roots")
             # Defensive fail-closed path: either an application tool has no
@@ -811,7 +848,7 @@ class AgentSdkClient(ClaudeSdkClient):
             # slip past the confinement it was never checked against.
             matchers.append(
                 HookMatcher(
-                    matcher="Read|Glob|Grep|Edit|MultiEdit|Write|NotebookEdit",
+                    matcher="|".join(file_tools),
                     hooks=[confine_file_access],
                 )
             )
