@@ -385,6 +385,71 @@ class TestFileConfinement:
         else:
             assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
+    @pytest.mark.parametrize(("tool_name", "selector"), [("Glob", "pattern"), ("Grep", "glob")])
+    @pytest.mark.parametrize("entry_point", ["hook", "callback"])
+    @pytest.mark.parametrize(
+        ("pattern", "path", "allowed"),
+        [
+            pytest.param("{outside}/**/*.py", None, False, id="absolute-outside"),
+            pytest.param("../**", None, False, id="parent-escape"),
+            pytest.param(r"..\**", None, False, id="windows-parent-escape"),
+            pytest.param("C:/outside/**/*.py", None, False, id="drive-absolute"),
+            pytest.param("C:outside/**/*.py", None, False, id="drive-relative"),
+            pytest.param(r"\\server\share\**", None, False, id="unc"),
+            pytest.param(r"\\?\C:\outside\**", None, False, id="extended-path"),
+            pytest.param("**/*.py", "{outside}", False, id="outside-search-base"),
+            pytest.param("**/*.py", None, True, id="recursive"),
+            pytest.param("src/*.py", None, True, id="relative"),
+            pytest.param("*.py", "{inside}/src", True, id="explicit-search-base"),
+            pytest.param("../*.py", "src", True, id="parent-inside-search-base"),
+        ],
+    )
+    async def test_search_selectors_are_confined(
+        self, tmp_path, tool_name, selector, entry_point, pattern, path, allowed
+    ):
+        substitutions = {"inside": tmp_path, "outside": tmp_path.parent}
+        (tmp_path / "src").mkdir()
+        arguments = {selector: pattern.format_map(substitutions)}
+        if path is not None:
+            arguments["path"] = path.format_map(substitutions)
+        if tool_name == "Grep":
+            arguments["pattern"] = r"^def\s+"
+        sdk_options = AgentSdkClient._sdk_options(self._options(tmp_path))
+
+        if entry_point == "hook":
+            hook = _pre_tool_use_hook(sdk_options, tool_name)
+            result = await hook({"tool_name": tool_name, "tool_input": arguments}, None, object())
+            if allowed:
+                assert result == {}
+            else:
+                assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+        else:
+            result = await sdk_options.can_use_tool(tool_name, arguments, object())
+            assert result.behavior == ("allow" if allowed else "deny")
+
+    @pytest.mark.parametrize(("tool_name", "selector"), [("Glob", "pattern"), ("Grep", "glob")])
+    async def test_search_selector_checks_link_target(self, tmp_path, tool_name, selector):
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        link = workspace / "linked"
+        if os.name == "nt":
+            from _winapi import CreateJunction
+
+            CreateJunction(str(outside), str(link))
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        sdk_options = AgentSdkClient._sdk_options(self._options(workspace))
+        hook = _pre_tool_use_hook(sdk_options, tool_name)
+        arguments = {selector: "linked/**/*.py"}
+        if tool_name == "Grep":
+            arguments["pattern"] = "^def"
+
+        result = await hook({"tool_name": tool_name, "tool_input": arguments}, None, object())
+        assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert (await sdk_options.can_use_tool(tool_name, arguments, object())).behavior == "deny"
+
     def test_confinement_survives_a_permissive_mode(self, tmp_path):
         # bypassPermissions auto-approves everything that reaches the mode
         # step, so can_use_tool is never consulted — the hook is the only
