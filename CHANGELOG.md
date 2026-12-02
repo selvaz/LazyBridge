@@ -8,6 +8,11 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.11.2] - 2026-12-02
+
+### Fixed
+- Codex approval tickets now show what is being approved. The app server announces each item before it asks for approval; LazyBridge keeps the latest announced item per thread, turn and item id and attaches a display context to the approval request: the command and its directory for commands, and each path, change type and SHA-256 digest (never the patch text) for file changes. An unknown or malformed item shows an explicit marker and never interrupts the turn. The prompt always shows the directory the session grant applies to. Approval rules still receive the original arguments.
+
 ## [1.11.1] - 2026-11-28
 
 ### Fixed
