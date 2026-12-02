@@ -10,13 +10,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import json
 import logging
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
@@ -103,13 +106,65 @@ def _is_agent_output(message: dict[str, Any]) -> bool:
         return False
     item = (message.get("params") or {}).get("item")
     if isinstance(item, dict):
-        return item.get("type") not in _NON_OUTPUT_ITEM_TYPES
+        item_type = item.get("type")
+        return not isinstance(item_type, str) or item_type not in _NON_OUTPUT_ITEM_TYPES
     # Deltas and approval/tool requests carry no ``item`` object.
     return "/reasoning/" not in method
 
 
 # Exit codes that mean the child process crashed (not a clean error exit).
 _CRASH_EXIT_CODES = frozenset(_WINDOWS_EXIT_MEANINGS)
+
+
+def _approval_item_summary(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep display fields and hash the UTF-8 change text in this announcement.
+
+    An approval captures the latest summary when the request arrives, so
+    later patch updates cannot change its digest.
+    """
+    item_type = item.get("type")
+    if item_type in ("commandExecution", "CommandExecution"):
+        command = item.get("command")
+        cwd = item.get("cwd")
+        if isinstance(command, list):
+            if not all(isinstance(arg, str) for arg in command):
+                return None
+            command = subprocess.list2cmdline(command) if sys.platform == "win32" else shlex.join(command)
+        if not isinstance(command, str) or not command or not isinstance(cwd, str):
+            return None
+        return {"command": command, "cwd": cwd}
+    if item_type not in ("fileChange", "FileChange"):
+        return None
+
+    changes = item.get("changes")
+    if not isinstance(changes, (dict, list)):
+        return None
+    # Legacy file changes are keyed by path. V2 carries the path inside each entry.
+    entries = changes.items() if isinstance(changes, dict) else ((None, entry) for entry in changes)
+
+    summary = []
+    for path, entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        if path is None:
+            path, kind, patch = entry.get("path"), entry.get("kind"), entry.get("diff")
+        else:
+            kind, patch = entry, entry.get("content", entry.get("unified_diff"))
+        if not isinstance(path, str) or not isinstance(kind, dict) or not isinstance(patch, str):
+            return None
+        change_type = kind.get("type")
+        move_path = kind.get("move_path")
+        if change_type not in ("add", "update", "delete") or (move_path is not None and not isinstance(move_path, str)):
+            return None
+        try:
+            digest = hashlib.sha256(patch.encode("utf-8")).hexdigest()
+        except UnicodeEncodeError:
+            return None
+        change = {"path": path, "type": change_type, "sha256": digest}
+        if move_path:
+            change["move_path"] = move_path
+        summary.append(change)
+    return {"changes": summary}
 
 
 def is_crash_returncode(returncode: int | None) -> bool:
@@ -980,16 +1035,26 @@ class CodexAppServerClient:
 
         async def read_messages() -> None:
             nonlocal turn_id
+            # The acknowledgement can arrive after item notifications. Include
+            # the thread and turn in the key so replayed items cannot be reused.
+            item_summaries: dict[tuple[str, str, str], dict[str, Any] | None] = {}
+            completed.add_done_callback(lambda _: item_summaries.clear())
             assert process.stdout
             try:
                 while line := await process.stdout.readline():
                     message = json.loads(line)
                     method = message.get("method")
+                    item_announcement = method in ("item/started", "item/completed", "item/fileChange/patchUpdated")
+                    if item_announcement and not isinstance(message.get("params"), dict):
+                        continue
                     if progress is not None and _is_agent_output(message):
                         progress["output_item_observed"] = True
                     if turn_sent and method is not None and progress is not None:
                         params = message.get("params") or {}
-                        incoming_turn = params.get("turnId") or (params.get("turn") or {}).get("id")
+                        turn_info = params.get("turn")
+                        incoming_turn = params.get("turnId") or (
+                            turn_info.get("id") if isinstance(turn_info, dict) else None
+                        )
                         incoming_thread = params.get("threadId")
                         on_activity = progress.get("on_activity")
                         if (
@@ -1042,6 +1107,24 @@ class CodexAppServerClient:
                                 )
                             else:
                                 future.set_result(message.get("result", {}))
+                    elif item_announcement:
+                        if not turn_sent or completed.done():
+                            continue
+                        params = message.get("params", {})
+                        incoming_thread = params.get("threadId")
+                        incoming_turn = params.get("turnId")
+                        if (
+                            incoming_thread != active_thread
+                            or not isinstance(incoming_turn, str)
+                            or (turn_id is not None and incoming_turn != turn_id)
+                        ):
+                            continue
+                        if method == "item/fileChange/patchUpdated":
+                            item = {"type": "fileChange", "id": params.get("itemId"), "changes": params.get("changes")}
+                        else:
+                            item = params.get("item")
+                        if isinstance(item, dict) and isinstance(item_id := item.get("id"), str) and item_id:
+                            item_summaries[incoming_thread, incoming_turn, item_id] = _approval_item_summary(item)
                     elif method == "item/tool/call":
                         if progress is not None:
                             progress["tool_call_observed"] = True
@@ -1074,11 +1157,17 @@ class CodexAppServerClient:
                         else:
                             kind, name = "permissions", "sandbox permissions"
 
+                        item_key = (params.get("threadId"), params.get("turnId"), params.get("itemId"))
+                        display_arguments = {"item": "item not announced"}
+                        if all(isinstance(part, str) for part in item_key) and item_key in item_summaries:
+                            display_arguments = item_summaries[item_key] or {"item": "item shape not recognised"}
+
                         async def run_approval(
                             params: dict[str, Any] = params,
                             request_id: Any = request_id,
                             kind: str = kind,
                             name: str = name,
+                            display_arguments: dict[str, Any] = display_arguments,
                         ) -> None:
                             with _client_wait(progress):
                                 async with approval_lock:
@@ -1094,6 +1183,7 @@ class CodexAppServerClient:
                                             thread_id=params.get("threadId"),
                                             turn_id=params.get("turnId"),
                                             raw=params,
+                                            display_arguments=display_arguments,
                                         ),
                                     )
                             if kind == "permissions":

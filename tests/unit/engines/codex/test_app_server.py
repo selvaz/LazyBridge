@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import sys
 import time
 from pathlib import Path
@@ -17,7 +19,8 @@ from lazybridge.engines.codex.app_server import (
     CodexTurnUncertain,
 )
 from lazybridge.engines.codex.engine import CodexEngine, _is_transient
-from lazybridge.engines.coding import ApprovalDecision
+from lazybridge.engines.coding import ApprovalDecision, ApprovalRequest
+from lazybridge.ext.approval import Rule, TieredGate, ticket_gist
 
 FIXTURE = str(Path(__file__).parent / "fixtures" / "fake_app_server.py")
 
@@ -441,6 +444,145 @@ def test_native_command_approval_is_forwarded_to_the_shared_gate():
     assert seen[0].kind == "command"
     assert seen[0].name == "codex-shell"
     assert seen[0].raw["command"] == "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+
+
+@pytest.mark.parametrize("protocol", ["legacy", "v2"])
+def test_native_approvals_display_announced_item_context_for_the_current_turn(protocol):
+    seen = []
+    prompts = []
+
+    class Channel:
+        async def ask(self, prompt):
+            prompts.append(prompt)
+            return True
+
+    # Announced display text must not make a request match an automatic allow rule.
+    tiered_gate = TieredGate(channel=Channel(), rules=(Rule("allow", "powershell.exe*"), Rule("ask", "*")))
+
+    async def gate(request):
+        seen.append(request)
+        return await tiered_gate(request)
+
+    async def run():
+        client = CodexAppServerClient(command=(sys.executable, FIXTURE, "approval_item_context", protocol))
+        params = dict(
+            prompt="inspect",
+            model=None,
+            cwd="D:/job",
+            dynamic_tools=[],
+            on_tool_call=_call_tool,
+            sandbox="workspace-write",
+            approval_policy="on-request",
+            approval_gate=gate,
+        )
+        first = await client.run(**params)
+        await client.run(**params, thread_id=first.thread_id)
+
+    asyncio.run(asyncio.wait_for(run(), timeout=_TIMEOUT))
+
+    command, patch, unknown, next_turn = seen
+    assert (
+        command.raw
+        == command.arguments
+        == {
+            "threadId": "thread-1",
+            "turnId": "turn-1",
+            "itemId": "exec-command",
+            "startedAtMs": 123,
+            "reason": "Needs approval",
+        }
+    )
+    quote = "'" if protocol == "legacy" and sys.platform != "win32" else '"'
+    command_text = f"powershell.exe -Command {quote}git add tests/x.py{quote}"
+    assert command.display_arguments == {"command": command_text, "cwd": "file:///D:/work/repo"}
+    change = {
+        "path": r"D:\work\repo\tests\x.py",
+        "type": "add",
+        "sha256": hashlib.sha256(b"patch body\n").hexdigest(),
+    }
+    if protocol == "v2":
+        change.update(type="update", move_path=r"D:\work\repo\tests\moved.py")
+    assert patch.display_arguments == {"changes": [change]}
+    assert unknown.display_arguments == {"item": "item not announced"}
+    assert next_turn.raw["itemId"] == command.raw["itemId"]
+    assert next_turn.display_arguments == unknown.display_arguments
+
+    assert len(prompts) == 4
+    assert ticket_gist(prompts[0]) == command_text
+    assert prompts[0].splitlines()[-1].strip() == "cwd: D:/job"
+    command_arguments = json.loads(prompts[0].splitlines()[1].split("arguments:", 1)[1])
+    assert command_arguments["item_cwd"] == "file:///D:/work/repo"
+    patch_arguments = json.loads(prompts[1].splitlines()[1].split("arguments:", 1)[1])
+    assert patch_arguments["changes"] == patch.display_arguments["changes"]
+    assert "patch body" not in prompts[1]
+    assert "item not announced" in ticket_gist(prompts[2])
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": "fileChange", "changes": [{"path": "x.py", "kind": "add", "diff": "patch"}]},
+        {"type": "fileChange", "changes": [{"path": "x.py", "kind": {"type": "add"}}]},
+        {"type": "fileChange", "changes": [{"path": "x.py", "kind": {"type": "add"}, "diff": 42}]},
+        {"type": "CommandExecution", "cwd": "D:/job", "command": ["tool", 42]},
+        {"type": "unrecognisedItem", "command": "tool"},
+    ],
+    ids=["string-kind", "missing-diff", "non-string-patch", "non-string-argv", "unknown-item-type"],
+)
+def test_native_approvals_fall_back_for_unrecognised_item_shapes(item):
+    seen = []
+
+    async def gate(request):
+        seen.append(request)
+        return ApprovalDecision.allow()
+
+    async def run():
+        client = CodexAppServerClient(
+            command=(sys.executable, FIXTURE, "approval_item_context", "malformed", json.dumps(item))
+        )
+        return await client.run(
+            prompt="inspect",
+            model=None,
+            cwd="D:/job",
+            dynamic_tools=[],
+            on_tool_call=_call_tool,
+            sandbox="workspace-write",
+            approval_policy="on-request",
+            approval_gate=gate,
+        )
+
+    result = asyncio.run(asyncio.wait_for(run(), timeout=_TIMEOUT))
+
+    assert result.text == "done"
+    (request,) = seen
+    assert request.display_arguments == {"item": "item shape not recognised"}
+
+
+def test_session_approval_prompt_shows_the_grant_cwd():
+    prompts = []
+
+    class Channel:
+        async def ask(self, prompt):
+            prompts.append(prompt)
+            return True
+
+    grant_cwd = "D:/job"
+    item_cwd = "D:/different"
+    gate = TieredGate(channel=Channel(), rules=(Rule("session", "*"),))
+    request = ApprovalRequest(
+        provider="codex",
+        kind="command",
+        name="codex-shell",
+        cwd=grant_cwd,
+        display_arguments={"command": "git status", "cwd": item_cwd},
+    )
+
+    assert asyncio.run(gate(request)).action == "allow_session"
+    (prompt,) = prompts
+    assert prompt.splitlines()[-1].strip() == f"cwd: {grant_cwd}"
+    arguments = json.loads(prompt.splitlines()[1].split("arguments:", 1)[1])
+    assert arguments["item_cwd"] == item_cwd
+    assert "cwd" not in arguments
 
 
 def test_writable_roots_sent_as_sandbox_workspace_write_config_override():

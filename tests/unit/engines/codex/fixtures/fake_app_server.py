@@ -38,6 +38,81 @@ def write_message(message: dict) -> None:
     sys.stdout.flush()
 
 
+def malformed_approval_item(turn_id: str, item: dict) -> None:
+    scope = {"threadId": "thread-1", "turnId": turn_id}
+    item_id = "exec-malformed"
+    original = {"id": item_id, "type": "commandExecution", "command": "git status", "cwd": "D:/job"}
+    write_message({"method": "item/started", "params": {**scope, "item": original}})
+    write_message({"method": "item/completed", "params": {**scope, "item": {"id": item_id, **item}}})
+    kind = "fileChange" if item.get("type") == "fileChange" else "commandExecution"
+    write_message(
+        {
+            "id": 0,
+            "method": f"item/{kind}/requestApproval",
+            "params": {**scope, "itemId": item_id, "startedAtMs": 123},
+        }
+    )
+    reply = read_message()
+    assert reply == {"id": 0, "result": {"decision": "accept"}}, reply
+    write_message(
+        {
+            "method": "turn/completed",
+            "params": {
+                "turn": {"id": turn_id, "status": "completed", "items": [{"type": "agentMessage", "text": "done"}]}
+            },
+        }
+    )
+
+
+def approval_item_context(turn_id: str, *, resume: bool, legacy: bool) -> None:
+    scope = {"threadId": "thread-1", "turnId": turn_id}
+    command = {
+        "id": "exec-command",
+        "type": "CommandExecution" if legacy else "commandExecution",
+        "cwd": "file:///D:/work/repo",
+        "command": ["powershell.exe", "-Command", "git add tests/x.py"]
+        if legacy
+        else 'powershell.exe -Command "git add tests/x.py"',
+    }
+    path = r"D:\work\repo\tests\x.py"
+    patch = {
+        "path": path,
+        "kind": {"type": "update", "move_path": r"D:\work\repo\tests\moved.py"},
+        "diff": "patch body\n",
+    }
+    patch_update = {**scope, "itemId": "exec-patch", "changes": [patch]}
+    if not resume:
+        # A retry approval can arrive after the initial sandboxed attempt ends.
+        write_message({"method": "item/started", "params": {**scope, "item": {**command, "command": "git status"}}})
+        write_message({"method": "item/completed", "params": {**scope, "item": command}})
+        file_item = {
+            "id": "exec-patch",
+            "type": "FileChange" if legacy else "fileChange",
+            "changes": {path: {"type": "add", "content": "patch body\n"}} if legacy else [],
+        }
+        write_message({"method": "item/started", "params": {**scope, "item": file_item}})
+        if not legacy:
+            write_message({"method": "item/fileChange/patchUpdated", "params": patch_update})
+
+    requests = [("commandExecution", "exec-command")]
+    if not resume:
+        requests += [("fileChange", "exec-patch"), ("commandExecution", "unknown")]
+    for request_id, (kind, item_id) in enumerate(requests):
+        write_message(
+            {
+                "id": request_id,
+                "method": f"item/{kind}/requestApproval",
+                "params": {**scope, "itemId": item_id, "startedAtMs": 123, "reason": "Needs approval"},
+            }
+        )
+        if item_id == "exec-patch" and not legacy:
+            later_patch = {**patch_update, "changes": [{**patch, "diff": "later patch body\n"}]}
+            write_message({"method": "item/fileChange/patchUpdated", "params": later_patch})
+        reply = read_message()
+        assert reply == {"id": request_id, "result": {"decision": "accept"}}, reply
+    write_message({"method": "turn/completed", "params": {"turn": {"id": turn_id, "status": "completed"}}})
+
+
 def token_usage(input_tokens: int, output_tokens: int, turn_id: str = "turn-1", cached: int = 0) -> dict:
     # ``total`` is cumulative over the THREAD, not the turn (verified live:
     # 15137 after turn 1, 30292 after turn 2), which is why it is tagged with
@@ -293,7 +368,8 @@ def main() -> None:
     assert initialized["method"] == "initialized", initialized
 
     thread_start = read_message()
-    assert thread_start["method"] == "thread/start", thread_start
+    resume_approval = scenario == "approval_item_context" and thread_start["method"] == "thread/resume"
+    assert thread_start["method"] == ("thread/resume" if resume_approval else "thread/start"), thread_start
     if scenario == "die_after_thread_start":
         # Dies before answering: the client never learns the thread id, so the
         # (possibly persisted, still empty) thread is orphaned either way.
@@ -310,12 +386,17 @@ def main() -> None:
     # Lock in the enum spelling the real CLI accepts — "readOnly" is
     # rejected live with "unknown variant `readOnly`".
     expected_sandbox = (
-        "workspace-write" if scenario in ("command_approval", "writable_roots", "two_approvals") else "read-only"
+        "workspace-write"
+        if scenario in ("command_approval", "approval_item_context", "writable_roots", "two_approvals")
+        else "read-only"
     )
-    expected_approval = "on-request" if scenario in ("command_approval", "two_approvals") else "never"
+    expected_approval = (
+        "on-request" if scenario in ("command_approval", "approval_item_context", "two_approvals") else "never"
+    )
     assert params["sandbox"] == expected_sandbox, params
     assert params["approvalPolicy"] == expected_approval, params
-    assert params["ephemeral"] is True, params
+    if not resume_approval:
+        assert params["ephemeral"] is True, params
     if scenario == "developer_instructions":
         assert params["developerInstructions"] == "Be concise.", params
     if scenario == "writable_roots":
@@ -344,13 +425,18 @@ def main() -> None:
         sys.stderr.write("HEAD-MARK" + "x" * (600 * 1024) + "TAIL-MARK\n")
         sys.stderr.flush()
         sys.exit(5)
-    turn_started_result = {"id": turn_start["id"], "result": {"turn": {"id": "turn-1", "status": "inProgress"}}}
+    turn_id = "turn-2" if resume_approval else "turn-1"
+    turn_started_result = {"id": turn_start["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}}
     if scenario != "id_collision":
         # Real ordering: turn/start is acknowledged immediately, long before
         # the turn finishes.
         write_message(turn_started_result)
 
-    if scenario == "command_approval":
+    if scenario == "approval_item_context" and sys.argv[2] == "malformed":
+        malformed_approval_item(turn_id, json.loads(sys.argv[3]))
+    elif scenario == "approval_item_context":
+        approval_item_context(turn_id, resume=resume_approval, legacy=sys.argv[2] == "legacy")
+    elif scenario == "command_approval":
         write_message(
             {
                 "id": 0,

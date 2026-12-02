@@ -407,10 +407,18 @@ class TieredGate:
 
 
 def _render(request: ApprovalRequest, tier: Tier) -> str:
+    # Pending tickets read the command from this JSON.
+    arguments = dict(request.display_arguments)
+    item_cwd = arguments.pop("cwd", None)
+    if item_cwd and item_cwd != request.cwd:
+        arguments["item_cwd"] = item_cwd
+    for key, value in request.arguments.items():
+        if value is not None or key not in arguments:
+            arguments[key] = value
     # Redact first, THEN elide: the other order would leave a secret in the
     # tail segment unredacted, because the patterns would have been applied
     # to a string that no longer contained it.
-    args = elide(_redact(json.dumps(dict(request.arguments), default=str)))
+    args = elide(_redact(json.dumps(arguments, default=str)))
     # cwd goes through elide() too, on its own smaller budget -- found by
     # Codex review: a bare, unbounded cwd could push the whole rendered
     # message past the transport's hard cap on its own, regardless of how
