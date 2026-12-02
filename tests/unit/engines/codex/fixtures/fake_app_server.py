@@ -38,6 +38,30 @@ def write_message(message: dict) -> None:
     sys.stdout.flush()
 
 
+def malformed_approval_item(turn_id: str, item: dict) -> None:
+    scope = {"threadId": "thread-1", "turnId": turn_id}
+    item_id = "exec-malformed"
+    write_message({"method": "item/started", "params": {**scope, "item": {"id": item_id, **item}}})
+    kind = "fileChange" if item.get("type") == "fileChange" else "commandExecution"
+    write_message(
+        {
+            "id": 0,
+            "method": f"item/{kind}/requestApproval",
+            "params": {**scope, "itemId": item_id, "startedAtMs": 123},
+        }
+    )
+    reply = read_message()
+    assert reply == {"id": 0, "result": {"decision": "accept"}}, reply
+    write_message(
+        {
+            "method": "turn/completed",
+            "params": {
+                "turn": {"id": turn_id, "status": "completed", "items": [{"type": "agentMessage", "text": "done"}]}
+            },
+        }
+    )
+
+
 def approval_item_context(turn_id: str, *, resume: bool, legacy: bool) -> None:
     scope = {"threadId": "thread-1", "turnId": turn_id}
     command = {
@@ -406,7 +430,9 @@ def main() -> None:
         # the turn finishes.
         write_message(turn_started_result)
 
-    if scenario == "approval_item_context":
+    if scenario == "approval_item_context" and sys.argv[2] == "malformed":
+        malformed_approval_item(turn_id, json.loads(sys.argv[3]))
+    elif scenario == "approval_item_context":
         approval_item_context(turn_id, resume=resume_approval, legacy=sys.argv[2] == "legacy")
     elif scenario == "command_approval":
         write_message(
