@@ -407,16 +407,21 @@ class TieredGate:
 
 
 def _render(request: ApprovalRequest, tier: Tier) -> str:
+    arguments = dict(request.display_arguments)
+    for key, value in request.arguments.items():
+        if value is not None or key not in arguments:
+            arguments[key] = value
     # Redact first, THEN elide: the other order would leave a secret in the
     # tail segment unredacted, because the patterns would have been applied
     # to a string that no longer contained it.
-    args = elide(_redact(json.dumps(dict(request.arguments), default=str)))
+    args = elide(_redact(json.dumps(arguments, default=str)))
     # cwd goes through elide() too, on its own smaller budget -- found by
     # Codex review: a bare, unbounded cwd could push the whole rendered
     # message past the transport's hard cap on its own, regardless of how
     # tightly args is budgeted. Every field shown to a human through this
     # module must be bounded, none left bare.
-    cwd = elide(request.cwd, CWD_BUDGET) if request.cwd else "-"
+    cwd = arguments.get("cwd") if "cwd" in request.display_arguments else request.cwd
+    cwd = elide(cwd, CWD_BUDGET) if cwd else "-"
     once = " (approving grants it for this cwd/policy for the rest of the session)" if tier == "session" else ""
     return f"[TieredGate] agent asks to run {request.kind} '{request.name}'{once}\n  arguments: {args}\n  cwd: {cwd}"
 

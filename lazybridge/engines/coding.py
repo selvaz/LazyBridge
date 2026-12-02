@@ -32,6 +32,8 @@ class ApprovalRequest:
     thread_id: str | None = None
     turn_id: str | None = None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    #: Additional prompt details. Approval rules use arguments and raw.
+    display_arguments: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -231,6 +233,8 @@ class TerminalApprovalGate:
         summary = request.reason or f"{request.kind}: {request.name}"
         if request.arguments:
             summary += f"\nArguments: {dict(request.arguments)!r}"
+        if request.display_arguments:
+            summary += f"\nItem: {dict(request.display_arguments)!r}"
         answer = (
             (
                 await asyncio.to_thread(

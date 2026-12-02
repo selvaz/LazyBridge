@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -110,6 +111,38 @@ def _is_agent_output(message: dict[str, Any]) -> bool:
 
 # Exit codes that mean the child process crashed (not a clean error exit).
 _CRASH_EXIT_CODES = frozenset(_WINDOWS_EXIT_MEANINGS)
+
+
+def _approval_item_summary(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep only the item fields needed to identify an approval."""
+    item_type = item.get("type")
+    if item_type in ("commandExecution", "CommandExecution"):
+        command = item.get("command")
+        if isinstance(command, list):
+            command = subprocess.list2cmdline(command)
+        return {"command": command, "cwd": item.get("cwd")}
+    if item_type not in ("fileChange", "FileChange"):
+        return None
+
+    changes = item.get("changes") or []
+    if isinstance(changes, dict):
+        # Legacy file changes are keyed by path. V2 uses a list with a kind and diff.
+        entries = (
+            (path, change, change.get("content", change.get("unified_diff"))) for path, change in changes.items()
+        )
+    else:
+        entries = ((change["path"], change["kind"], change["diff"]) for change in changes)
+    summary = []
+    for path, kind, patch in entries:
+        change = {
+            "path": path,
+            "type": kind["type"],
+            "sha256": hashlib.sha256(patch.encode("utf-8")).hexdigest() if patch is not None else None,
+        }
+        if move_path := kind.get("move_path"):
+            change["move_path"] = move_path
+        summary.append(change)
+    return {"changes": summary}
 
 
 def is_crash_returncode(returncode: int | None) -> bool:
@@ -980,6 +1013,10 @@ class CodexAppServerClient:
 
         async def read_messages() -> None:
             nonlocal turn_id
+            # The acknowledgement can arrive after item notifications. Include
+            # the thread and turn in the key so replayed items cannot be reused.
+            item_summaries: dict[tuple[str, str, str], dict[str, Any]] = {}
+            completed.add_done_callback(lambda _: item_summaries.clear())
             assert process.stdout
             try:
                 while line := await process.stdout.readline():
@@ -1042,6 +1079,20 @@ class CodexAppServerClient:
                                 )
                             else:
                                 future.set_result(message.get("result", {}))
+                    elif method in ("item/started", "item/completed", "item/fileChange/patchUpdated"):
+                        if not turn_sent or completed.done():
+                            continue
+                        params = message.get("params", {})
+                        incoming_thread = params.get("threadId")
+                        incoming_turn = params.get("turnId")
+                        if incoming_thread != active_thread or (turn_id is not None and incoming_turn != turn_id):
+                            continue
+                        if method == "item/fileChange/patchUpdated":
+                            item = {"type": "fileChange", "id": params.get("itemId"), "changes": params.get("changes")}
+                        else:
+                            item = params.get("item") or {}
+                        if (item_id := item.get("id")) and (summary := _approval_item_summary(item)) is not None:
+                            item_summaries[incoming_thread, incoming_turn, item_id] = summary
                     elif method == "item/tool/call":
                         if progress is not None:
                             progress["tool_call_observed"] = True
@@ -1074,11 +1125,15 @@ class CodexAppServerClient:
                         else:
                             kind, name = "permissions", "sandbox permissions"
 
+                        item_key = (params.get("threadId"), params.get("turnId"), params.get("itemId"))
+                        display_arguments = item_summaries.get(item_key, {"item": "item not announced"})
+
                         async def run_approval(
                             params: dict[str, Any] = params,
                             request_id: Any = request_id,
                             kind: str = kind,
                             name: str = name,
+                            display_arguments: dict[str, Any] = display_arguments,
                         ) -> None:
                             with _client_wait(progress):
                                 async with approval_lock:
@@ -1094,6 +1149,7 @@ class CodexAppServerClient:
                                             thread_id=params.get("threadId"),
                                             turn_id=params.get("turnId"),
                                             raw=params,
+                                            display_arguments=display_arguments,
                                         ),
                                     )
                             if kind == "permissions":

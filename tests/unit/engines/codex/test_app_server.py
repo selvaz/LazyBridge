@@ -481,21 +481,27 @@ def test_native_approvals_display_announced_item_context_for_the_current_turn(pr
     asyncio.run(asyncio.wait_for(run(), timeout=_TIMEOUT))
 
     command, patch, unknown, next_turn = seen
-    assert command.raw == command.arguments == {
-        "threadId": "thread-1",
-        "turnId": "turn-1",
-        "itemId": "exec-command",
-        "startedAtMs": 123,
-        "reason": "Needs approval",
-    }
+    assert (
+        command.raw
+        == command.arguments
+        == {
+            "threadId": "thread-1",
+            "turnId": "turn-1",
+            "itemId": "exec-command",
+            "startedAtMs": 123,
+            "reason": "Needs approval",
+        }
+    )
     command_text = 'powershell.exe -Command "git add tests/x.py"'
     assert command.display_arguments == {"command": command_text, "cwd": "file:///D:/work/repo"}
     assert patch.display_arguments == {
-        "changes": [{
-            "path": r"D:\work\repo\tests\x.py",
-            "type": "add",
-            "sha256": hashlib.sha256(b"patch body\n").hexdigest(),
-        }],
+        "changes": [
+            {
+                "path": r"D:\work\repo\tests\x.py",
+                "type": "add",
+                "sha256": hashlib.sha256(b"patch body\n").hexdigest(),
+            }
+        ],
     }
     assert unknown.display_arguments == {"item": "item not announced"}
     assert next_turn.raw["itemId"] == command.raw["itemId"]

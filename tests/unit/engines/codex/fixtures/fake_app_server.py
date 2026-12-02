@@ -45,7 +45,8 @@ def approval_item_context(turn_id: str, *, resume: bool, legacy: bool) -> None:
         "type": "CommandExecution" if legacy else "commandExecution",
         "cwd": "file:///D:/work/repo",
         "command": ["powershell.exe", "-Command", "git add tests/x.py"]
-        if legacy else 'powershell.exe -Command "git add tests/x.py"',
+        if legacy
+        else 'powershell.exe -Command "git add tests/x.py"',
     }
     path = r"D:\work\repo\tests\x.py"
     if not resume:
@@ -59,24 +60,28 @@ def approval_item_context(turn_id: str, *, resume: bool, legacy: bool) -> None:
         }
         write_message({"method": "item/started", "params": {**scope, "item": file_item}})
         if not legacy:
-            write_message({
-                "method": "item/fileChange/patchUpdated",
-                "params": {
-                    **scope,
-                    "itemId": "exec-patch",
-                    "changes": [{"path": path, "kind": {"type": "add"}, "diff": "patch body\n"}],
-                },
-            })
+            write_message(
+                {
+                    "method": "item/fileChange/patchUpdated",
+                    "params": {
+                        **scope,
+                        "itemId": "exec-patch",
+                        "changes": [{"path": path, "kind": {"type": "add"}, "diff": "patch body\n"}],
+                    },
+                }
+            )
 
     requests = [("commandExecution", "exec-command")]
     if not resume:
         requests += [("fileChange", "exec-patch"), ("commandExecution", "unknown")]
     for request_id, (kind, item_id) in enumerate(requests):
-        write_message({
-            "id": request_id,
-            "method": f"item/{kind}/requestApproval",
-            "params": {**scope, "itemId": item_id, "startedAtMs": 123, "reason": "Needs approval"},
-        })
+        write_message(
+            {
+                "id": request_id,
+                "method": f"item/{kind}/requestApproval",
+                "params": {**scope, "itemId": item_id, "startedAtMs": 123, "reason": "Needs approval"},
+            }
+        )
         reply = read_message()
         assert reply == {"id": request_id, "result": {"decision": "accept"}}, reply
     write_message({"method": "turn/completed", "params": {"turn": {"id": turn_id, "status": "completed"}}})
@@ -356,9 +361,12 @@ def main() -> None:
     # rejected live with "unknown variant `readOnly`".
     expected_sandbox = (
         "workspace-write"
-        if scenario in ("command_approval", "approval_item_context", "writable_roots", "two_approvals") else "read-only"
+        if scenario in ("command_approval", "approval_item_context", "writable_roots", "two_approvals")
+        else "read-only"
     )
-    expected_approval = "on-request" if scenario in ("command_approval", "approval_item_context", "two_approvals") else "never"
+    expected_approval = (
+        "on-request" if scenario in ("command_approval", "approval_item_context", "two_approvals") else "never"
+    )
     assert params["sandbox"] == expected_sandbox, params
     assert params["approvalPolicy"] == expected_approval, params
     if not resume_approval:
