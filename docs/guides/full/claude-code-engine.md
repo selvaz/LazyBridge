@@ -180,8 +180,10 @@ writer = Agent(name="writer", engine=ClaudeCodeEngine(
 ))
 ```
 
-`CodingAgentConfig.writer(gate)` configures approvals but does not add Claude
-Write/Edit/Bash. `extra_tools` exposes them; `allowed_tools` preapproves them.
+`CodingAgentConfig.writer(gate)` exposes Claude `Write`, `Edit` and `Bash` in
+auto mode with explicit ask and deny rules. The example uses a custom strict
+policy. `extra_tools` exposes its write tools, and `allowed_tools` can preapprove
+individual tools.
 File roots are enforced by hooks on Read/Glob/Grep/Write/Edit/NotebookEdit,
 including under permissive modes. Bash can reach any path its process can:
 it requires a gate at construction, and file roots do not confine it.

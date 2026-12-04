@@ -10,7 +10,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Add unattended writers via `CodingAgentConfig.writer(gate, auto=True)`. Claude applies a fixed deny list for publishing and Git configuration, and Codex records completed automatic approval reviews in the LazyBridge session.
+- `CodingAgentConfig.writer(gate)` defaults to native auto approvals. Claude Code handles routine actions in auto mode, routes sensitive commands through `ask_tools` to the LazyBridge gate for rules, approval cards or a human ticket, and hard-denies commands matching `AUTO_DENY`. Use `auto=False` for the strict profile.
+- Codex sends native auto escalations to its App Server reviewer and records completed reviews in the LazyBridge session. LazyBridge approval cards apply only to requests that reach its gate. Disable push in a Codex auto writer's checkout.
 
 ## [1.11.2] - 2026-12-02
 
