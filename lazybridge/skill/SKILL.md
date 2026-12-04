@@ -76,7 +76,7 @@ All paths are relative to this skill directory (`references/<file>`).
 | `references/coding-engines.md` | `ClaudeCodeEngine`, `CodexEngine`, `CodingAgentConfig` profiles, `ClaudeCodePolicy` / `CodexPolicy`, approval gates, durable sessions/threads, `SessionRegistry` aliases, native review, quota/usage, failure and retry boundaries. |
 | `references/providers-and-models.md` | Model strings, provider routing, tier aliases (current table), `Agent.from_provider`, thinking/effort, caching, `BaseProvider` and the provider registry. |
 | `references/testing.md` | `MockAgent`, `scripted_inputs`, factory-injected pipelines, fake transports for coding engines, the evals extension, the pre-finish grep. |
-| `references/extensions.md` | `lazybridge.ext.*`: `hil`, `approval` (`TieredGate`, `ApprovalQueue`), `delegation` (writers, consultants, `JobRegistry`, `JobRunner`), `planners` (`DurableBlackboard`), `knowledge`, `evals`, `otel`, `viz`; `lazybridge.control_plane`; the core/ext/LazyTools boundary. |
+| `references/extensions.md` | `lazybridge.ext.*`: `hil`, `approval` (`TieredGate`, `ApprovalQueue`, typed tickets, cards, feedback), `receipt`, `delegation` (writers, consultants, `JobRegistry`, `JobRunner`), `planners` (`DurableBlackboard`), `knowledge`, `evals`, `otel`, `viz`; `lazybridge.control_plane`; the core/ext/LazyTools boundary. |
 
 If a task spans several areas (e.g. "a resumable pipeline whose last step
 asks Codex to review"), read each matching file; they do not repeat each other.

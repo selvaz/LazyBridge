@@ -36,7 +36,7 @@ api = Agent(name="api", engine=LLMEngine("gpt-6.2-sol"), **state)
 Shared knobs: `cwd`, `system`, `config`, `approval_gate`, `request_timeout`
 (120 s, whole run incl. retries), `stream_idle_timeout` (90 s), `max_retries`,
 `retry_delay`, `tool_timeout`, `client` (inject a fake transport in tests).
-Claude only: `max_turns` (20), `file_roots`, `web`, `session_mode`
+Claude only: `max_turns` (20), `initialize_timeout` (120 s, SDK start), `file_roots`, `web`, `session_mode`
 (`"memory"`/`"runtime"`), `session_name` (runtime-mode slot label, not an
 alias). Codex only: `review_target`, `thread_source`.
 
