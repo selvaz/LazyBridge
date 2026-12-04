@@ -128,6 +128,7 @@ from pathlib import Path
 from lazybridge import Agent, CodexEngine, CodingAgentConfig, TerminalApprovalGate
 
 repo = str(Path.cwd().resolve())
+# Disable push in the checkout before running a Codex auto writer.
 writer = Agent(name="writer", engine=CodexEngine(
     cwd=repo, config=CodingAgentConfig.writer(TerminalApprovalGate()),
     request_timeout=600,
@@ -138,9 +139,11 @@ reviewer = Agent(name="reviewer", engine=CodexEngine(
 ))
 ```
 
-The writer uses workspace-write/on-request. Git worktree index/refs can live
-outside cwd; the caller must resolve any required common Git directory and
-explicitly permit it with CodexPolicy.writable_roots.
+The writer uses `workspace-write`, `on-request` and the App Server's
+`auto_review` reviewer for native escalations. Use `writer(gate, auto=False)`
+to send native escalation requests to the LazyBridge gate. Git worktree
+index and refs can live outside `cwd`. Resolve any required common Git
+directory and explicitly permit it with `CodexPolicy.writable_roots`.
 
 Native review targets are uncommittedChanges, baseBranch with branch, or commit
 with sha. `review_target` selects the native harness on every call; the ordinary

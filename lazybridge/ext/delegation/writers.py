@@ -57,7 +57,8 @@ def make_codex_writer_engine_factory(
     """
     from lazybridge.engines.coding import CodingAgentConfig
 
-    config = CodingAgentConfig.writer(gate)
+    # Native escalations for delegated jobs go to the caller's gate.
+    config = CodingAgentConfig.writer(gate, auto=False)
     configured_alias = session_alias
 
     def factory(

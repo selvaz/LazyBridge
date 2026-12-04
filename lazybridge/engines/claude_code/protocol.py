@@ -15,6 +15,8 @@ from lazybridge.engines._tool_clock import ToolClock
 from lazybridge.engines.coding import ApprovalGate
 from lazybridge.policy import EffectivePolicy
 
+MCP_SERVER_NAME = "lazybridge"
+
 
 @dataclass(frozen=True)
 class McpTool:
@@ -46,7 +48,7 @@ class ClaudeSdkOptions:
     approval_gate: ApprovalGate | None = None
     builtin_tools: tuple[str, ...] = ()
     file_roots: tuple[str, ...] = ()
-    mcp_server_name: str = "lazybridge"
+    mcp_server_name: str = MCP_SERVER_NAME
     mcp_tools: tuple[McpTool, ...] = ()
     include_partial_messages: bool = False
     stream_idle_timeout: float | None = None
@@ -77,6 +79,7 @@ class ClaudeSdkOptions:
     on_session_id: Callable[[str], None] | None = None
 
     effective_policy: EffectivePolicy | None = None
+    ask_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

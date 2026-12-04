@@ -1,46 +1,72 @@
 # Coding-agent permissions and approvals
 
-CodingAgentConfig supplies one approval contract while retaining each runtime's
-native controls. It configures actions, rather than final workflow acceptance.
+`CodingAgentConfig` combines the LazyBridge approval gate with each runtime's
+native controls. Final workflow acceptance is a separate step.
 
 ## Profiles and a working writer
 
 ```python
 from pathlib import Path
-from lazybridge import (
-    Agent, ClaudeCodeEngine, ClaudeCodePolicy, CodexEngine, CodingAgentConfig,
-    TerminalApprovalGate,
-)
+from lazybridge import Agent, ClaudeCodeEngine, CodexEngine, CodingAgentConfig, TerminalApprovalGate
 
 repo = str(Path.cwd().resolve())
 gate = TerminalApprovalGate()
-# writer(gate) alone does not expose Claude Write/Edit/Bash.
-claude_config = CodingAgentConfig(
-    claude=ClaudeCodePolicy(permission_mode="default",
-                            preapprove_application_tools=False,
-                            extra_tools=("Write", "Edit", "Bash")),
-    approval_gate=gate,
-)
+config = CodingAgentConfig.writer(gate)
 writer = Agent(name="writer", engine=ClaudeCodeEngine(
-    cwd=repo, file_roots=[repo], config=claude_config, request_timeout=600,
+    cwd=repo, file_roots=[repo], config=config, request_timeout=600,
 ))
 reviewer = Agent(name="reviewer", engine=CodexEngine(
     cwd=repo, config=CodingAgentConfig.reviewer(),
 ))
+# Disable push in the checkout before running a Codex auto writer.
 codex_writer = Agent(name="codex-writer", engine=CodexEngine(
-    cwd=repo, config=CodingAgentConfig.writer(gate), request_timeout=600,
+    cwd=repo, config=config, request_timeout=600,
 ))
 ```
 
 | Profile | Claude | Codex | Application tools |
 | --- | --- | --- | --- |
-| Default config | Derived read/web built-ins, automatic permission mode | read-only, never | Preapproved |
-| reviewer() | Read/web; no write extras | read-only, never | Fail closed without a gate |
-| writer(gate) | default permission mode; no write extras added | workspace-write, on-request | Sent to the gate |
+| Default config | Derived read/web built-ins, `default` or `dontAsk` selected per run | read-only, never | Preapproved |
+| `reviewer()` | Read tools with web disabled | read-only, never | Fail closed without a gate |
+| `writer(gate)` | `auto` with `Write`, `Edit`, `Bash`, and explicit ask and deny rules | workspace-write, on-request, `auto_review` | Sent to the gate |
+| `writer(gate, auto=False)` | `default`; add `extra_tools` explicitly for writes | workspace-write, on-request, native requests sent to the gate | Sent to the gate |
 
 The default preapproval trusts your Python tools. Native read-only permissions
 do not remove side effects from a tool you supplied. Use a profile explicitly
 when that distinction matters.
+
+## Automatic writer approvals
+
+`CodingAgentConfig.writer(gate)` defaults to `auto=True`. Claude Code uses
+three layers of approval:
+
+1. **Routine actions.** Claude's auto mode can approve file edits, `git add`
+   and `git commit` without calling the LazyBridge gate.
+2. **Sensitive actions.** `AUTO_ASK` routes `git push`, `gh pr create`,
+   `gh pr comment`, `gh pr edit` and `gh issue` to the gate. When Python
+   application tools are supplied and preapproval is disabled, an ask rule
+   for `mcp__lazybridge` sends their calls to the same gate. With `TieredGate`,
+   matching rules and approval cards decide the request. Uncovered requests
+   become human tickets.
+3. **Best-effort denials.** Claude applies `AUTO_DENY` before `AUTO_ASK`. The deny
+   patterns cover `git push --force`, `git push -f`, `git push --force-with-lease`,
+   `gh pr merge`, `gh repo delete`, `gh release`, `git remote set-url` and
+   `git config`. `web=False` also denies `WebSearch` and `WebFetch`. These are
+   command-prefix rules, not a security boundary: reordered flags
+   (`git push origin main --force`) do not match them, but every `git push`
+   still reaches the gate through `AUTO_ASK`.
+
+Codex uses `workspace-write` and `on-request` with
+`approvals_reviewer="auto_review"`. The App Server sends native escalations
+to its own reviewer, where LazyBridge approval cards do not apply. Python
+tool calls still go to the supplied gate. Disable push in the checkout
+before running a Codex auto writer.
+
+When an agent has a `Session`, read completed Codex reviews with
+`session.events.query(event_type=EventType.CODEX_AUTO_APPROVAL_REVIEW)`.
+Entries include the review and target item IDs, action, status, risk level
+and rationale. Oversized actions and rationales are truncated. Unknown or
+malformed reviews carry a `malformed` marker.
 
 ## Custom policy
 
@@ -84,6 +110,7 @@ Final diff/release approval is a separate workflow step.
 | permission_mode | None | Auto-select dontAsk if nothing needs gating, default otherwise. Explicit modes: default, dontAsk, acceptEdits, bypassPermissions, plan, auto. |
 | preapprove_application_tools | True | Trust in-process MCP/Python tools without calling the gate. |
 | allowed_tools / disallowed_tools | () / () | Preapproval and denial rules; do not expose a missing built-in. |
+| ask_tools | () | Rules merged into Claude's `permissions.ask`. The engine requires an approval gate and uses `default` when the selected mode would be `dontAsk`. |
 | extra_tools | () | Adds names to the derived built-in set. |
 | setting_sources | () | No ambient user/project/local settings by default. |
 | auto_compact_window | None | Per-agent context window used to bring compaction forward. |
@@ -97,6 +124,7 @@ Permissive permission modes do not bypass the engine's file-root hook.
 | --- | --- | --- |
 | sandbox | read-only | read-only, workspace-write or danger-full-access. |
 | approval_policy | never | never, on-request or untrusted. |
+| approvals_reviewer | user | auto_review routes native approvals to Codex's reviewer and requires an approval policy that permits escalation. |
 | preapprove_dynamic_tools | True | Trust Python tools independently of native sandbox. |
 | writable_roots | None | Extra absolute paths additive to cwd under workspace-write; ignored by other sandbox modes. |
 | web_search | None | Runtime default, or disabled/cached/indexed/live per subprocess. |
@@ -114,8 +142,8 @@ Git topology or authorize unrelated workspaces.
 | Approval mode | permission_mode | approval_policy |
 | Expose more native tools | extra_tools | Native tools governed by sandbox/runtime |
 | Trust application tools | preapprove_application_tools; native allowed_tools rules | preapprove_dynamic_tools |
-| Hard denial | disallowed_tools and gate | Sandbox restrictions and gate |
-| Human callback | SDK can_use_tool, normalized through ApprovalRequest | App Server native approval requests and dynamic callbacks |
+| Best-effort denial | disallowed_tools and gate | Sandbox restrictions and gate |
+| Human callback | SDK `can_use_tool`, including `ask_tools` matches | App Server native approval requests with the `user` reviewer, and dynamic tool callbacks |
 | Ambient configuration | Explicit setting_sources | Runtime config plus thread/per-process overrides |
 | Compaction | auto_compact_window | auto_compact_token_limit |
 
@@ -181,8 +209,8 @@ history-compaction knob.
 
 ## Granting write tools without implying confinement
 
-The writer example above exposes Claude Write/Edit/Bash explicitly. A gate
-cannot approve a tool the model was never offered. File-tool hooks enforce
+The auto writer exposes Claude `Write`, `Edit` and `Bash`. Add those tools
+through `extra_tools` for a strict writer that needs them. File-tool hooks enforce
 file_roots even in permissive modes; they cannot confine arbitrary shell code.
 The constructor requires a gate for unconfined built-ins rather than claiming
 that a path allowlist makes Bash safe.

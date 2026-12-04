@@ -275,17 +275,16 @@ class ClaudeCodePolicy:
     #: SDK's ``tools=`` option controls which built-ins the model can call at
     #: all, and the engine used to hardcode the read-only set — so no approval
     #: gate could ever be *asked* about a write, because the model never had
-    #: the tool. Granting a name here does not pre-approve it: unless it is
-    #: also in ``allowed_tools``, every call still routes through
-    #: ``can_use_tool`` (the approval gate, or the fail-closed default).
+    #: the tool. In default permission mode, calls outside ``allowed_tools``
+    #: route through ``can_use_tool`` (the approval gate or fail-closed default).
+    #: In auto mode, Claude can decide whether to run calls before that callback.
     #:
     #: Confinement caveat — ``file_roots`` is enforced by a hook that matches
     #: the FILE tools (Read/Glob/Grep/Edit/Write/NotebookEdit). ``Bash`` is
     #: NOT path-confinable that way: an approved command can touch any path
-    #: its process can. The shell's only boundary is the approval gate's
-    #: policy, so the engine REFUSES to grant ``Bash`` (or any name outside
-    #: the hook-confined set and the web pair) unless an ``approval_gate`` is
-    #: configured — fail closed at construction, not at the first escape.
+    #: its process can. The engine requires an ``approval_gate`` to grant
+    #: ``Bash`` or other unconfined built-ins. Claude still applies configured
+    #: deny rules in auto mode.
     extra_tools: tuple[str, ...] = ()
     #: How much context this agent may fill before Claude Code compacts it,
     #: in tokens. ``None`` leaves the CLI on its own tuned default.
@@ -299,6 +298,8 @@ class ClaudeCodePolicy:
     #: ``setting_sources`` is empty by default; this is the per-agent way to
     #: say it, without borrowing the rest of a human's personal settings.
     auto_compact_window: int | None = None
+    #: Claude permission rules that require a decision from the approval gate.
+    ask_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -352,10 +353,33 @@ class CodexPolicy:
     #: enlarging the model's real limit. Leave the window to Codex and move
     #: only the point at which it summarises.
     auto_compact_token_limit: int | None = None
+    approvals_reviewer: Literal["user", "auto_review"] = "user"
 
     def __post_init__(self) -> None:
+        if self.approvals_reviewer == "auto_review" and self.approval_policy == "never":
+            raise ValueError('approvals_reviewer="auto_review" requires an approval policy: nothing would be reviewed')
         if self.writable_roots is not None and not isinstance(self.writable_roots, tuple):
             object.__setattr__(self, "writable_roots", tuple(self.writable_roots))
+
+
+AUTO_ASK = (
+    "Bash(git push:*)",
+    "Bash(gh pr create:*)",
+    "Bash(gh pr comment:*)",
+    "Bash(gh pr edit:*)",
+    "Bash(gh issue:*)",
+)
+
+AUTO_DENY = (
+    "Bash(git push --force:*)",
+    "Bash(git push -f:*)",
+    "Bash(git push --force-with-lease:*)",
+    "Bash(gh pr merge:*)",
+    "Bash(gh repo delete:*)",
+    "Bash(gh release:*)",
+    "Bash(git remote set-url:*)",
+    "Bash(git config:*)",
+)
 
 
 @dataclass(frozen=True)
@@ -379,26 +403,32 @@ class CodingAgentConfig:
         )
 
     @classmethod
-    def writer(cls, approval_gate: ApprovalGate, *, web: bool = False) -> CodingAgentConfig:
-        """Workspace writer: mutations require the supplied gate; web access is opt-in."""
+    def writer(cls, approval_gate: ApprovalGate, *, web: bool = False, auto: bool = True) -> CodingAgentConfig:
+        """Workspace writer with native auto approvals by default and opt-in web access."""
 
+        web_denies = () if web else ("WebSearch", "WebFetch")
         return cls(
             claude=ClaudeCodePolicy(
-                permission_mode="default",
+                permission_mode="auto" if auto else "default",
                 preapprove_application_tools=False,
-                disallowed_tools=() if web else ("WebSearch", "WebFetch"),
+                disallowed_tools=(web_denies + AUTO_DENY) if auto else web_denies,
+                extra_tools=("Write", "Edit", "Bash") if auto else (),
+                ask_tools=AUTO_ASK if auto else (),
             ),
             codex=CodexPolicy(
                 sandbox="workspace-write",
                 approval_policy="on-request",
                 preapprove_dynamic_tools=False,
                 web_search="live" if web else "disabled",
+                approvals_reviewer="auto_review" if auto else "user",
             ),
             approval_gate=approval_gate,
         )
 
 
 __all__ = [
+    "AUTO_ASK",
+    "AUTO_DENY",
     "ApprovalAction",
     "ApprovalCallback",
     "ApprovalDecision",

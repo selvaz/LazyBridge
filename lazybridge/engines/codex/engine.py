@@ -450,6 +450,7 @@ class CodexEngine:
         output_schema = _native_output_schema(output_type)
         if current_policy_context() is not None:
             tools = [tool for tool in tools if tool.granted_by_active_policy()]
+        progress["on_auto_approval_review"] = lambda payload: observe("auto_approval_review", payload)
         kwargs: dict[str, Any] = {
             "prompt": self._prompt(env, memory, output_type, output_schema),
             "model": self.model,
@@ -473,6 +474,8 @@ class CodexEngine:
             "progress": progress,
             "thread_source": self.thread_source,
         }
+        if self.config.codex.approvals_reviewer == "auto_review":
+            kwargs["approvals_reviewer"] = self.config.codex.approvals_reviewer
         if on_text is not None:
             kwargs["on_text"] = on_text
         return kwargs
@@ -798,6 +801,7 @@ class CodexEngine:
                         "result": EventType.TOOL_RESULT,
                         "error": EventType.TOOL_ERROR,
                         "timeout": EventType.TOOL_TIMEOUT,
+                        "auto_approval_review": EventType.CODEX_AUTO_APPROVAL_REVIEW,
                     }[kind],
                     payload,
                     run_id=run_id,

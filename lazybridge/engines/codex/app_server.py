@@ -92,9 +92,72 @@ _WINDOWS_EXIT_MEANINGS = {
 #: the echo of our own prompt, plus reasoning, which has no side effect.
 _NON_OUTPUT_ITEM_TYPES = frozenset({"userMessage", "reasoning"})
 
+_AUTO_REVIEW_ACTION_TYPES = (
+    "command",
+    "execve",
+    "writeStdin",
+    "applyPatch",
+    "networkAccess",
+    "mcpToolCall",
+    "requestPermissions",
+)
+_AUTO_REVIEW_STATUSES = ("inProgress", "approved", "denied", "timedOut", "aborted")
+_AUTO_REVIEW_RISK_LEVELS = ("low", "medium", "high", "critical")
+_AUTO_REVIEW_ACTION_CHARS = 4096
+_AUTO_REVIEW_ACTION_DEPTH = 32
+_AUTO_REVIEW_RATIONALE_CHARS = 2048
+
 
 def _as_dict(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _review_action_is_shallow(value: object, remaining: int = _AUTO_REVIEW_ACTION_DEPTH) -> bool:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return remaining > 0 and all(_review_action_is_shallow(child, remaining - 1) for child in value)
+    return True
+
+
+def _auto_approval_review_payload(params: dict[str, Any]) -> dict[str, Any]:
+    review = _as_dict(params.get("review"))
+    review_id, target_item_id = params.get("reviewId"), params.get("targetItemId")
+    status, risk_level, rationale = review.get("status"), review.get("riskLevel"), review.get("rationale")
+    action = params.get("action")
+    payload = {
+        "review_id": review_id[:256] if isinstance(review_id, str) else None,
+        "target_item_id": target_item_id[:256] if isinstance(target_item_id, str) else None,
+        "action": action,
+        "status": status[:256] if isinstance(status, str) else None,
+        "risk_level": risk_level[:256] if isinstance(risk_level, str) else None,
+        "rationale": rationale[:_AUTO_REVIEW_RATIONALE_CHARS] if isinstance(rationale, str) else None,
+    }
+    if (
+        not isinstance(review_id, str)
+        or not review_id
+        or (target_item_id is not None and not isinstance(target_item_id, str))
+        or _as_dict(action).get("type") not in _AUTO_REVIEW_ACTION_TYPES
+        or status not in _AUTO_REVIEW_STATUSES
+        or (risk_level is not None and risk_level not in _AUTO_REVIEW_RISK_LEVELS)
+        or (rationale is not None and not isinstance(rationale, str))
+    ):
+        payload["malformed"] = True
+    try:
+        encoded_action = json.dumps(action, separators=(",", ":"))
+    except RecursionError:
+        payload["action"] = None
+        payload["malformed"] = True
+    else:
+        if len(encoded_action) > _AUTO_REVIEW_ACTION_CHARS:
+            payload["action"] = encoded_action[:_AUTO_REVIEW_ACTION_CHARS]
+            payload["action_truncated"] = True
+        elif not _review_action_is_shallow(action):
+            # Session redaction walks nested fields recursively. Keep this
+            # malformed action as text so the redactor can still log it.
+            payload["action"] = encoded_action
+            payload["malformed"] = True
+    return payload
 
 
 def _is_agent_output(message: dict[str, Any]) -> bool:
@@ -663,6 +726,7 @@ class CodexAppServerClient:
         sandbox: str = "read-only",
         writable_roots: list[str] | None = None,
         approval_policy: str = "never",
+        approvals_reviewer: str = "user",
         approval_gate: ApprovalGate | None = None,
         thread_id: str | None = None,
         ephemeral: bool = True,
@@ -752,6 +816,7 @@ class CodexAppServerClient:
                 sandbox=sandbox,
                 writable_roots=writable_roots,
                 approval_policy=approval_policy,
+                approvals_reviewer=approvals_reviewer,
                 approval_gate=approval_gate,
                 thread_id=thread_id,
                 ephemeral=ephemeral,
@@ -791,6 +856,7 @@ class CodexAppServerClient:
                     "cwd": str(launch.policy.folder),
                     "sandbox": launch.config["sandbox_mode"],
                     "approval_policy": launch.config["approval_policy"],
+                    "approvals_reviewer": "user",
                     "approval_gate": None,
                     "writable_roots": None,
                     "config_overrides": (),
@@ -828,6 +894,7 @@ class CodexAppServerClient:
         sandbox: str,
         writable_roots: list[str] | None,
         approval_policy: str,
+        approvals_reviewer: str,
         approval_gate: ApprovalGate | None,
         thread_id: str | None,
         ephemeral: bool,
@@ -1231,6 +1298,9 @@ class CodexAppServerClient:
                             await respond(request_id, result)
 
                         spawn_client_task(run_approval())
+                    elif method == "item/autoApprovalReview/completed" and progress is not None:
+                        if on_auto_approval_review := progress.get("on_auto_approval_review"):
+                            on_auto_approval_review(_auto_approval_review_payload(params))
                     elif method == "item/agentMessage/delta":
                         delta = params.get("delta", "")
                         if delta and on_text:
@@ -1340,6 +1410,8 @@ class CodexAppServerClient:
                 "sandbox": sandbox,
                 "dynamicTools": dynamic_tools,
             }
+            if approvals_reviewer == "auto_review":
+                thread_params["approvalsReviewer"] = approvals_reviewer
             if policy_launch is not None:
                 thread_params["config"] = policy_launch.config
             elif writable_roots is not None:

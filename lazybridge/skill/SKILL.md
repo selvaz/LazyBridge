@@ -121,8 +121,8 @@ print(result.text())
 - `routes=` with a predicate for only one branch (the other falls through).
 - A permanent `checkpoint_key` with `resume=True` (every later run is a no-op).
 - Iterating `Agent.parallel(...)(task)` as a list (it returns one `Envelope`).
-- Assuming `CodingAgentConfig.writer(gate)` exposes Claude `Write`/`Edit`/`Bash`
-  (it does not; add `ClaudeCodePolicy(extra_tools=...)`).
+- Using `CodingAgentConfig.writer(gate, auto=False)` for Claude writes without
+  adding `Write`/`Edit`/`Bash` through `ClaudeCodePolicy.extra_tools`.
 - Treating `verify=` exhaustion, `result.ok` or Codex `cost_usd == 0.0` as
   approval or as "free".
 

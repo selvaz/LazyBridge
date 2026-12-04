@@ -115,9 +115,11 @@ Claude session_name is a runtime slot label, not session_alias or a title.
 Native resume omits Memory reinjection. Shared Python state does not migrate a
 native transcript. Coordinate cross-process transcript access yourself.
 
-Claude writes need extra_tools as well as policy. writer(gate) does not expose
-Write/Edit/Bash. File roots confine file hooks, not Bash. Codex writes need
-workspace-write and potentially extra writable_roots for Git worktrees.
+`CodingAgentConfig.writer(gate)` exposes Claude `Write`, `Edit` and `Bash` in
+auto mode. Add those tools through `extra_tools` with `auto=False`. File roots
+confine file tools. Bash can reach any path its process can access. Codex
+writes need `workspace-write` and potentially extra `writable_roots` for Git
+worktrees. Disable push in the checkout before using the Codex auto writer.
 Read-only native settings do not sandbox Python application tools.
 
 ## Return and composition contracts

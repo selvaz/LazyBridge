@@ -44,9 +44,10 @@ alias). Codex only: `review_target`, `thread_source`.
 
 | Profile | Claude | Codex | Python application tools |
 |---|---|---|---|
-| default `CodingAgentConfig()` | read/web built-ins, auto permission mode | read-only, approval `never` | preapproved |
+| default `CodingAgentConfig()` | read/web built-ins, `default` or `dontAsk` selected per run | read-only, approval `never` | preapproved |
 | `CodingAgentConfig.reviewer()` | read, web disabled, no write extras | read-only, `never`, web search disabled | fail closed without a gate |
-| `CodingAgentConfig.writer(gate)` | `permission_mode="default"`, web disabled, **no write tools added** | `workspace-write`, `on-request`, web search disabled | sent to the gate |
+| `CodingAgentConfig.writer(gate)` | `auto` with `Write`/`Edit`/`Bash` and explicit ask and deny rules | `workspace-write`, `on-request`, `auto_review` | sent to the gate |
+| `CodingAgentConfig.writer(gate, auto=False)` | `default`; add `extra_tools` explicitly for writes | `workspace-write`, `on-request`, native requests sent to the gate | sent to the gate |
 
 Both profiles default to `web=False`. Opt in explicitly with
 `CodingAgentConfig.reviewer(web=True)` or `CodingAgentConfig.writer(gate, web=True)`:
@@ -55,6 +56,33 @@ search. Claude's profile deny rules apply even with `ClaudeCodeEngine(web=True)`
 the engine's `web=False` still omits those tools when the profile opts in.
 The compatibility profile `CodingAgentConfig()` and the bare
 `ClaudeCodeEngine` constructor retain their existing web defaults.
+
+### Automatic writer approvals
+
+`CodingAgentConfig.writer(gate)` defaults to `auto=True`. Claude Code uses
+three layers of approval:
+
+1. **Routine.** Claude auto mode can approve file edits, `git add` and
+   `git commit` without calling the gate.
+2. **Sensitive.** The `AUTO_ASK` rules send `git push`, PR creation, comments
+   and edits, and `gh issue` to the gate. With preapproval disabled, an ask
+   rule for `mcp__lazybridge` sends Python application tool calls to the same
+   gate. `TieredGate` applies rules and approval cards. Uncovered requests
+   become human tickets.
+3. **Best-effort denial.** Claude evaluates `AUTO_DENY` before `AUTO_ASK`. Deny rules
+   cover the configured force-push patterns, PR merges, repository deletion,
+   releases, remote URL changes and Git configuration. `web=False` also
+   denies `WebSearch` and `WebFetch`. Prefix rules are not a security
+   boundary (reordered flags slip past them); every `git push` still reaches
+   the gate through `AUTO_ASK`.
+
+The Codex App Server sends native escalations to its own `auto_review`
+reviewer, where LazyBridge approval cards do not apply. Python tool calls
+still go to the gate. Disable push in the checkout before running a Codex
+auto writer. With an attached `Session`, query completed reviews through
+`session.events.query(event_type=EventType.CODEX_AUTO_APPROVAL_REVIEW)`.
+
+### Explicit policies
 
 ```python
 from lazybridge import Agent, ClaudeCodeEngine, ClaudeCodePolicy, CodexEngine, CodingAgentConfig, TerminalApprovalGate
@@ -87,18 +115,22 @@ codex_reviewer = Agent(
 
 Policy fields. `ClaudeCodePolicy`: `permission_mode` (None = auto `dontAsk` /
 `default`), `preapprove_application_tools=True`, `allowed_tools`,
-`disallowed_tools`, `extra_tools`, `setting_sources=()` (no ambient
+`disallowed_tools`, `ask_tools`, `extra_tools`, `setting_sources=()` (no ambient
 settings), `auto_compact_window`. `CodexPolicy`: `sandbox` (`read-only` /
 `workspace-write` / `danger-full-access`, kebab-case), `approval_policy`
-(`never` / `on-request` / `untrusted`), `preapprove_dynamic_tools=True`,
+(`never` / `on-request` / `untrusted`), `approvals_reviewer` (`user` /
+`auto_review`, which requires a policy other than `never`), `preapprove_dynamic_tools=True`,
 `writable_roots` (needed when `cwd` is a git worktree: the index lives under
 the main repo's `.git/worktrees/<name>`), `web_search`
 (`disabled`/`cached`/`indexed`/`live`, per-process `-c`), `auto_compact_token_limit`.
 
 Rules that bite:
 
-- A gate cannot approve a tool the model was never offered: Claude writers
-  need `extra_tools`. Granting is not preapproving (`allowed_tools` does that).
+- Use `extra_tools` to expose write tools in a custom or strict Claude writer.
+  `allowed_tools` can preapprove tools the model already has.
+- `ask_tools` merges into Claude's `permissions.ask` and requires an approval
+  gate at engine construction. Explicit asks use `default` when the selected
+  permission mode would be `dontAsk`.
 - `file_roots` confine file hooks only. `Bash` (or any unconfinable built-in)
   without an approval gate is refused at construction (`ValueError`).
 - The `PreToolUse` confinement hook covers `Read`/`Glob`/`Grep`/`Edit`/`Write`/

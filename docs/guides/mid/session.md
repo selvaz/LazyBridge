@@ -51,6 +51,7 @@ session.graph                      # GraphSchema — agent topology, auto-popula
 | `LOOP_STEP` | each iteration of an `LLMEngine` tool-calling loop |
 | `MODEL_REQUEST` / `MODEL_RESPONSE` | every provider call |
 | `TOOL_CALL` / `TOOL_RESULT` / `TOOL_ERROR` | every tool dispatch |
+| `CODEX_AUTO_APPROVAL_REVIEW` | completed Codex automatic approval reviews |
 | `HIL_DECISION` | `HumanEngine` / `SupervisorEngine` decisions |
 
 `Agent(verbose=True)` creates a private `Session(console=True)` for that
@@ -190,9 +191,9 @@ sess.add_exporter(OTelExporter(endpoint="http://otelcol:4318"))
   `session.flush()` (or use `Session` as a context manager that
   auto-closes) before querying.
 - **`on_full="drop"` was the pre-1.0.x default.** The new
-  `"hybrid"` default holds critical events
-  (`AGENT_*` / `TOOL_*` / `GUARD_DECISION` / `HIL_DECISION`) and only drops cheap
-  telemetry (`LOOP_STEP` / `MODEL_REQUEST` / `MODEL_RESPONSE`)
+  `"hybrid"` default holds critical events (`AGENT_*`, `TOOL_*`,
+  `GUARD_DECISION`, `HIL_DECISION` and `CODEX_AUTO_APPROVAL_REVIEW`).
+  It can drop events such as `LOOP_STEP`, `MODEL_REQUEST` and `MODEL_RESPONSE`
   under saturation. Set `on_full="block"` if you need every event,
   no exceptions; set `on_full="drop"` to opt back into the old
   behaviour.

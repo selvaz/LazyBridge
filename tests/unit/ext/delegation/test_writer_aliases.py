@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lazybridge import Store
+from lazybridge import ApprovalDecision, Store
 from lazybridge.engines.sessions import SessionRegistry
 from lazybridge.ext.delegation import (
     ExtraParam,
@@ -64,6 +64,16 @@ async def test_writer_resumes_alias_after_registry_and_writer_restart(tmp_path, 
         await asyncio.gather(*tasks)
     assert seen == [("review", None), ("review", "provider-id-123")]
     assert SessionRegistry(path).resolve(kind, tmp_path, "review") == "provider-id-123"
+
+
+def test_codex_delegation_factory_keeps_native_approvals_with_the_gate(tmp_path):
+    def gate(_):
+        return ApprovalDecision.deny()
+
+    engine = make_codex_writer_engine_factory(workspace_root=tmp_path, gate=gate)()
+
+    assert engine.config.codex.approvals_reviewer == "user"
+    assert engine.approval_gate is gate
 
 
 @pytest.mark.parametrize("kind", ["codex", "claude"])

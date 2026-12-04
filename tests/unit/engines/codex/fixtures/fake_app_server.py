@@ -374,7 +374,9 @@ def main() -> None:
 
     thread_start = read_message()
     resume_approval = scenario == "approval_item_context" and thread_start["method"] == "thread/resume"
-    assert thread_start["method"] == ("thread/resume" if resume_approval else "thread/start"), thread_start
+    reviewer_probe = scenario == "approvals_reviewer"
+    expected_method = sys.argv[2] if reviewer_probe else ("thread/resume" if resume_approval else "thread/start")
+    assert thread_start["method"] == expected_method, thread_start
     if scenario == "die_after_thread_start":
         # Dies before answering: the client never learns the thread id, so the
         # (possibly persisted, still empty) thread is orphaned either way.
@@ -392,15 +394,22 @@ def main() -> None:
     # rejected live with "unknown variant `readOnly`".
     expected_sandbox = (
         "workspace-write"
-        if scenario in ("command_approval", "approval_item_context", "writable_roots", "two_approvals")
+        if reviewer_probe
+        or scenario in ("command_approval", "approval_item_context", "writable_roots", "two_approvals")
         else "read-only"
     )
     expected_approval = (
-        "on-request" if scenario in ("command_approval", "approval_item_context", "two_approvals") else "never"
+        "on-request"
+        if reviewer_probe or scenario in ("command_approval", "approval_item_context", "two_approvals")
+        else "never"
     )
     assert params["sandbox"] == expected_sandbox, params
     assert params["approvalPolicy"] == expected_approval, params
-    if not resume_approval:
+    if reviewer_probe and sys.argv[3] == "auto_review":
+        assert params["approvalsReviewer"] == "auto_review", params
+    else:
+        assert "approvalsReviewer" not in params, params
+    if expected_method == "thread/start":
         assert params["ephemeral"] is True, params
     if scenario == "developer_instructions":
         assert params["developerInstructions"] == "Be concise.", params
@@ -445,7 +454,7 @@ def main() -> None:
     if scenario == "terminal_message":
         write_message(json.loads(sys.argv[2]))
         sys.stdin.readline()  # Stay silent until the client tears down.
-    elif scenario in ("extra_message", "turn_result"):
+    elif scenario in ("extra_message", "turn_result", "approvals_reviewer"):
         if scenario == "extra_message" and not before_ack:
             message = json.loads(sys.argv[2])
             write_message(message)
