@@ -8,6 +8,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-04
+
 ### Added
 
 - `CodingAgentConfig.writer(gate)` defaults to native auto approvals. Claude Code handles routine actions in auto mode, routes sensitive commands and application tools with preapproval disabled through ask rules to the LazyBridge gate, and hard-denies commands matching `AUTO_DENY`. The gate can use rules, approval cards or a human ticket. Use `auto=False` for the strict profile.
