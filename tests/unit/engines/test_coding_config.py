@@ -32,38 +32,49 @@ def test_reviewer_is_read_only_and_fails_closed_for_application_tools():
     assert config.approval_gate is None
 
 
-def test_writer_uses_native_on_request_profiles_and_shared_gate():
+@pytest.mark.parametrize("web", [False, True])
+def test_strict_writer_preserves_native_on_request_profiles_and_shared_gate(web):
     async def gate(request):
         return ApprovalDecision.allow()
 
-    config = CodingAgentConfig.writer(gate)
+    config = CodingAgentConfig.writer(gate, web=web, auto=False)
 
     assert config == CodingAgentConfig(
         claude=ClaudeCodePolicy(
             permission_mode="default",
             preapprove_application_tools=False,
-            disallowed_tools=("WebSearch", "WebFetch"),
+            disallowed_tools=() if web else ("WebSearch", "WebFetch"),
         ),
         codex=CodexPolicy(
             sandbox="workspace-write",
             approval_policy="on-request",
             preapprove_dynamic_tools=False,
-            web_search="disabled",
+            web_search="live" if web else "disabled",
         ),
         approval_gate=gate,
     )
+    assert config.claude.ask_tools == ()
 
 
 @pytest.mark.parametrize("web", [False, True])
-def test_auto_writer_uses_native_auto_modes_and_denies_publishing(web):
+def test_writer_defaults_to_native_auto_modes_with_ask_and_deny_rules(web):
     def gate(_):
         return ApprovalDecision.allow()
 
-    baseline = CodingAgentConfig.writer(gate, web=web)
-    config = CodingAgentConfig.writer(gate, web=web, auto=True)
+    config = CodingAgentConfig.writer(gate, web=web)
+    assert config == CodingAgentConfig.writer(gate, web=web, auto=True)
 
-    assert coding.AUTO_DENY == (
+    assert coding.AUTO_ASK == (
         "Bash(git push:*)",
+        "Bash(gh pr create:*)",
+        "Bash(gh pr comment:*)",
+        "Bash(gh pr edit:*)",
+        "Bash(gh issue:*)",
+    )
+    assert coding.AUTO_DENY == (
+        "Bash(git push --force:*)",
+        "Bash(git push -f:*)",
+        "Bash(git push --force-with-lease:*)",
         "Bash(gh pr merge:*)",
         "Bash(gh repo delete:*)",
         "Bash(gh release:*)",
@@ -72,7 +83,9 @@ def test_auto_writer_uses_native_auto_modes_and_denies_publishing(web):
     )
     assert config.claude.permission_mode == "auto"
     assert config.claude.extra_tools == ("Write", "Edit", "Bash")
-    assert config.claude.disallowed_tools == baseline.claude.disallowed_tools + coding.AUTO_DENY
+    assert config.claude.ask_tools == coding.AUTO_ASK
+    web_denies = () if web else ("WebSearch", "WebFetch")
+    assert config.claude.disallowed_tools == web_denies + coding.AUTO_DENY
     assert not config.claude.preapprove_application_tools
     assert config.codex == CodexPolicy(
         sandbox="workspace-write",
@@ -81,8 +94,19 @@ def test_auto_writer_uses_native_auto_modes_and_denies_publishing(web):
         web_search="live" if web else "disabled",
         approvals_reviewer="auto_review",
     )
-    assert baseline.codex.approvals_reviewer == "user"
     assert config.approval_gate is gate
+
+
+def test_claude_ask_rules_require_a_gate_at_engine_construction():
+    config = CodingAgentConfig(claude=ClaudeCodePolicy(ask_tools=("Read",)))
+
+    with pytest.raises(ValueError, match="ask_tools requires an approval_gate"):
+        ClaudeCodeEngine(config=config)
+
+    def gate(_):
+        return ApprovalDecision.allow()
+
+    assert ClaudeCodeEngine(config=config, approval_gate=gate).approval_gate is gate
 
 
 def test_codex_auto_reviewer_requires_an_approval_policy():
@@ -97,7 +121,7 @@ def test_profiles_allow_explicit_web_opt_in(profile):
 
     config = CodingAgentConfig.reviewer(web=True) if profile == "reviewer" else CodingAgentConfig.writer(gate, web=True)
 
-    assert config.claude.disallowed_tools == ()
+    assert config.claude.disallowed_tools == (coding.AUTO_DENY if profile == "writer" else ())
     assert config.codex.web_search == "live"
 
 

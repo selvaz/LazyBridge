@@ -12,12 +12,11 @@ from lazybridge.engines.claude_code import ClaudeCodeEngine
 from lazybridge.engines.claude_code.mcp_adapter import to_mcp_tools
 from lazybridge.engines.claude_code.protocol import ClaudeSdkOptions
 from lazybridge.engines.claude_code.sdk_client import AgentSdkClient
-from lazybridge.engines.coding import ApprovalDecision, CodingAgentConfig
+from lazybridge.engines.coding import ApprovalDecision, ClaudeCodePolicy, CodingAgentConfig
 from lazybridge.ext.approval import Rule, TieredGate
 from lazybridge.policy import PolicyDenied, TaskGrant, compile_claude, policy_scope, resolve
 
-# Both tests below call AgentSdkClient._sdk_options() directly, which builds
-# a real claude_agent_sdk.ClaudeAgentOptions — needs lazybridge[claude-code].
+# These tests use real ClaudeAgentOptions and need lazybridge[claude-code].
 # CI's standard test job does not install that optional extra.
 pytest.importorskip("claude_agent_sdk", reason="needs lazybridge[claude-code]")
 
@@ -69,16 +68,70 @@ def test_profile_web_policy_reaches_the_sdk(tmp_path, profile, web):
         return ApprovalDecision.allow()
 
     config = CodingAgentConfig.reviewer(web=web) if profile == "reviewer" else CodingAgentConfig.writer(gate, web=web)
-    if profile == "writer":
-        config = dataclasses.replace(
-            config, claude=dataclasses.replace(config.claude, extra_tools=("Write", "Edit", "Bash"))
-        )
     engine = ClaudeCodeEngine(cwd=str(tmp_path), config=config)
     sdk_options = AgentSdkClient._sdk_options(engine._options([], None))
 
-    assert sdk_options.disallowed_tools == ([] if web else ["WebSearch", "WebFetch"])
+    assert set(sdk_options.disallowed_tools) & {"WebSearch", "WebFetch"} == (
+        set() if web else {"WebSearch", "WebFetch"}
+    )
     if profile == "writer":
         assert {"Write", "Edit", "Bash"} <= set(sdk_options.tools)
+
+
+@pytest.mark.parametrize("allow", [False, True])
+async def test_auto_writer_routes_sdk_ask_rules_to_the_gate(tmp_path, allow):
+    from claude_agent_sdk import ResultMessage
+
+    requests = []
+
+    def gate(request):
+        requests.append(request)
+        return ApprovalDecision.allow() if allow else ApprovalDecision.deny("Push declined")
+
+    sent = []
+
+    def transport_factory(*, prompt, options):
+        assert not isinstance(prompt, str)
+        sent.append(options)
+        return object()
+
+    async def query_factory(prompt, options, transport, initialize_timeout):
+        assert options.can_use_tool is not None
+        answer = await options.can_use_tool("Bash", {"command": "git push origin main"}, object())
+        assert answer.behavior == ("allow" if allow else "deny")
+        yield ResultMessage("success", 0, 0, False, 1, "fake-session", result="done")
+
+    config = CodingAgentConfig.writer(gate)
+    client = AgentSdkClient(transport_factory=transport_factory, query_factory=query_factory)
+    engine = ClaudeCodeEngine(cwd=str(tmp_path), config=config, client=client)
+
+    result = await Agent(engine).run("Push the branch")
+
+    assert result.ok, result.error
+    (sdk,) = sent
+    assert sdk.permission_mode == "auto"
+    assert sdk.permission_prompt_tool_name == "stdio"
+    assert json.loads(sdk.settings) == {"permissions": {"ask": list(config.claude.ask_tools)}}
+    assert sdk.disallowed_tools == list(config.claude.disallowed_tools)
+    (request,) = requests
+    assert request.provider == "claude-code"
+    assert request.name == "Bash"
+    assert request.arguments == {"command": "git push origin main"}
+    assert request.cwd == str(tmp_path)
+
+
+def test_ask_rules_require_prompting_even_with_dontask():
+    options = ClaudeSdkOptions(
+        permission_mode="dontAsk",
+        approval_gate=lambda _: ApprovalDecision.allow(),
+        ask_tools=("Read",),
+    )
+
+    sdk = AgentSdkClient._sdk_options(options)
+
+    assert sdk.permission_mode == "default"
+    assert sdk.can_use_tool is not None
+    assert AgentSdkClient._needs_streaming_input(options, ())
 
 
 def test_output_format_reaches_the_sdk_options():
@@ -636,11 +689,12 @@ def test_a_new_policy_field_never_displaces_an_existing_positional_argument():
 
     from lazybridge.engines.claude_code.protocol import ClaudeSdkOptions
 
-    assert [f.name for f in dataclasses.fields(ClaudeSdkOptions)][-4:] == [
+    assert [f.name for f in dataclasses.fields(ClaudeSdkOptions)][-5:] == [
         "auto_compact_window",
         "tool_observer",
         "on_session_id",
         "effective_policy",
+        "ask_tools",
     ]
 
 
@@ -700,6 +754,33 @@ def test_core_policy_is_the_native_sdk_configuration(tmp_path, profile, network)
             assert command[command.index("--resume") + 1] == resume
         else:
             assert resume_flags == ([f"--resume={resume}"] if resume is not None else [])
+
+
+async def test_ask_rules_and_gate_survive_a_compiled_policy(tmp_path):
+    policy = resolve("read", TaskGrant(tmp_path, {"tool_classes": ["read"]}, "off", "local"))
+    rules = ("Read", "Bash(git push:*)")
+    requests = []
+
+    def gate(request):
+        requests.append(request)
+        return ApprovalDecision.allow()
+
+    config = CodingAgentConfig(claude=ClaudeCodePolicy(permission_mode="auto", ask_tools=rules), approval_gate=gate)
+    engine = ClaudeCodeEngine(config=config)
+    with policy_scope(policy):
+        sdk = AgentSdkClient._sdk_options(engine._options([], None))
+
+    expected = compile_claude(policy)["settings"]
+    expected["permissions"]["ask"] = list(rules)
+    assert json.loads(sdk.settings) == expected
+    assert sdk.permission_mode == "default"
+    assert sdk.allowed_tools == expected["permissions"]["allow"]
+    assert sdk.disallowed_tools == expected["permissions"]["deny"]
+    assert "Bash" in sdk.disallowed_tools
+    assert sdk.can_use_tool is not None
+    assert (await sdk.can_use_tool("Read", {"file_path": str(tmp_path / "file.txt")}, object())).behavior == "allow"
+    (request,) = requests
+    assert request.name == "Read"
 
 
 @pytest.mark.parametrize("tool_name", ["Read", "Write"])
