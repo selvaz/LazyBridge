@@ -104,11 +104,20 @@ _AUTO_REVIEW_ACTION_TYPES = (
 _AUTO_REVIEW_STATUSES = ("inProgress", "approved", "denied", "timedOut", "aborted")
 _AUTO_REVIEW_RISK_LEVELS = ("low", "medium", "high", "critical")
 _AUTO_REVIEW_ACTION_CHARS = 4096
+_AUTO_REVIEW_ACTION_DEPTH = 32
 _AUTO_REVIEW_RATIONALE_CHARS = 2048
 
 
 def _as_dict(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _review_action_is_shallow(value: object, remaining: int = _AUTO_REVIEW_ACTION_DEPTH) -> bool:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return remaining > 0 and all(_review_action_is_shallow(child, remaining - 1) for child in value)
+    return True
 
 
 def _auto_approval_review_payload(params: dict[str, Any]) -> dict[str, Any]:
@@ -143,6 +152,11 @@ def _auto_approval_review_payload(params: dict[str, Any]) -> dict[str, Any]:
         if len(encoded_action) > _AUTO_REVIEW_ACTION_CHARS:
             payload["action"] = encoded_action[:_AUTO_REVIEW_ACTION_CHARS]
             payload["action_truncated"] = True
+        elif not _review_action_is_shallow(action):
+            # Session redaction walks nested fields recursively. Keep this
+            # malformed action as text so the redactor can still log it.
+            payload["action"] = encoded_action
+            payload["malformed"] = True
     return payload
 
 

@@ -254,6 +254,20 @@ async def test_auto_review_audit_bounds_action_and_rationale():
         assert "malformed" not in payload
 
 
+async def test_deeply_nested_auto_review_action_survives_session_redaction():
+    action = "unexpected"
+    for _ in range(550):
+        action = [action]
+
+    with Session() as session:
+        result = await _review_agent(session, {**_REVIEW_PARAMS, "action": action}).run("go")
+
+        assert result.ok, result.error
+        (event,) = _review_events(session)
+        assert event["payload"]["malformed"] is True
+        assert "unexpected" in event["payload"]["action"]
+
+
 async def test_started_auto_review_is_not_a_completed_audit_entry():
     with Session() as session:
         result = await _review_agent(session, _REVIEW_PARAMS, phase="started").run("go")
