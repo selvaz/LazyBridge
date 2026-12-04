@@ -36,7 +36,7 @@ api = Agent(name="api", engine=LLMEngine("gpt-6.2-sol"), **state)
 Shared knobs: `cwd`, `system`, `config`, `approval_gate`, `request_timeout`
 (120 s, whole run incl. retries), `stream_idle_timeout` (90 s), `max_retries`,
 `retry_delay`, `tool_timeout`, `client` (inject a fake transport in tests).
-Claude only: `max_turns` (20), `file_roots`, `web`, `session_mode`
+Claude only: `max_turns` (20), `initialize_timeout` (120 s, SDK start), `file_roots`, `web`, `session_mode`
 (`"memory"`/`"runtime"`), `session_name` (runtime-mode slot label, not an
 alias). Codex only: `review_target`, `thread_source`.
 
@@ -105,12 +105,29 @@ Rules that bite:
   `NotebookEdit`, including notebook edits passed via `notebook_path`. It checks
   the first non-empty `file_path`, `notebook_path`, or `path` (otherwise `cwd`)
   against `file_roots`, even under allow rules or permissive permission modes.
+  Since 1.11.2 it also checks `Glob` patterns and `Grep` `glob` filters, and
+  refuses arguments that start with `~` or contain environment-variable forms.
+- Codex inherits the user's `CODEX_HOME` config: every MCP server it lists and
+  keys such as `notify` or hooks. For a confined reviewer, disable each listed
+  MCP server with a complete table (`enabled=false` plus its transport) or use
+  a dedicated `CODEX_HOME`; a partial table fails with `invalid transport`.
+  Check with `codex mcp list --json`.
 - Native read-only sandboxes do not sandbox your Python tools.
 - `ApprovalRequest` (provider, kind = tool/command/file_change/permissions/
   user_input, name, arguments, cwd, reason, thread_id, turn_id, raw) →
   `ApprovalDecision.allow()` / `allow_for_session()` / `deny(reason)` /
   `cancel()`. Sync or async `ApprovalGate`. No gate when approval is needed
   means deny. A direct `approval_gate=` that differs from `config`'s conflicts.
+- `ApprovalRequest.display_arguments` (1.11.2) carries what a human needs to
+  decide: for Codex, the announced item's command and directory, or each file
+  path with change type and SHA-256 (never the patch text); an unknown item
+  shows an explicit marker. Show it in prompts; write rules against
+  `arguments` / `raw`, never against the display copy.
+- Compound shell commands: `lazybridge.ext.approval.split_command` (1.11.0)
+  splits a command into segments for policy checks. `TieredGate` sends
+  unsupported shapes (substitutions, here-docs, quoted separators, file
+  redirections) to a human every time; no rule matches them by whole text.
+  Claude's stream idle timer pauses while a decision is pending.
 - `allow_for_session` grants live on the LazyBridge `Session`, keyed by
   (provider, agent name, kind, name[, command]); not persisted. Use
   `lazybridge.ext.approval.TieredGate` for scoped, audited four-tier policy.
@@ -202,7 +219,7 @@ background repository work from an assistant, especially work needing human
 approvals, use the detached LazyTools code bridge. Install MCP support with:
 
 ```sh
-pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.10.6"
+pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.17.2"
 ```
 
 The distribution is `lazytoolkit`, imported as `lazytools`; never install the
@@ -225,6 +242,13 @@ Tiers `basic`, `writing`, `thinking`, `critical` route by quota; alternatively
 choose `--engine codex` or `--engine claude`. Inspect results and verify the
 repo independently. See the [bridge guide](https://tools.lazybridge.com/code-bridge/)
 for setup, routing and lifecycle details.
+
+Practice that held on real jobs: give a writer a full clone, not a linked git
+worktree; write the brief with the headings Goal / Context / Constraints /
+Done when / Report and ask for a first commit within minutes (a timed-out turn
+continues only after committed progress); after a native crash
+(`0xC0000409`) check `git status` and relaunch with a new `--session`; watch
+`pending` and job state with one monitor from the moment you launch.
 
 ## Outside LazyBridge
 

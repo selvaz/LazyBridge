@@ -12,7 +12,7 @@ OpenTelemetry, the visualizer, or `lazybridge.control_plane`. Source of truth:
 | Layer | Where | Holds |
 |---|---|---|
 | Core | `lazybridge` | `Agent`, engines, `Plan`, `Tool`, `Envelope`, `Memory`, `Store`, `Session`, guards, providers, `SessionRegistry` |
-| Extensions | `lazybridge.ext.*` | `hil`, `approval`, `delegation`, `planners`, `knowledge`, `evals`, `otel`, `viz` |
+| Extensions | `lazybridge.ext.*` | `hil`, `approval`, `receipt`, `delegation`, `planners`, `knowledge`, `evals`, `otel`, `viz` |
 | Integration | LazyTools (`lazytoolkit`, `import lazytools`) | MCP/connectors, code support, code bridge, projects, quota routing, document readers |
 
 Rules enforced by tests: core never imports `ext`; ext imports only the
@@ -56,6 +56,38 @@ Both return plain `Agent`s usable as `Step` targets. Give gates a safe
   `Channel`: `ttl` = how long a ticket stays answerable, `wait_budget` = how
   long one call blocks; a late approval is consumed exactly once by a later
   identical request. Wire `TieredGate(..., on_record=queue.record_denial)`.
+- **Typed, task-linked tickets** (1.9-1.11, same queue):
+  `TypedApprovalRequest.create(...)` -> `submit_typed_request` /
+  `create_typed_ticket`; decide with `decide_typed_ticket` (authenticated by a
+  credential from `issue_approver_credential(principal, roles)`), run once with
+  `consume_typed_ticket(id, executor=ExecutorContext(...))`, then
+  `record_effect_outcome`. `route_ticket` sends a ticket to the nearest
+  ancestor with authority for its tier (`ApprovalRoute` / `ApprovalHop`);
+  external-tier requests go only to the owner or an independent approver.
+  `escalate(id, EscalationSummary(...), credential=...)` moves it up.
+- **Cards** (standing auto-approvals): `issue_card`, `copy_card` (a narrower
+  copy for a child), `revoke_card` (revokes every copy), card templates
+  (`CardTemplate`, `set_card_template` / `copy_card_template`), audit via
+  `list_card_approvals` (`CardApproval`) and `list_card_proposals`
+  (`CardProposal`). Matching requests run without a ticket.
+- **Feedback** (an agent asks a named role a question, not an approval):
+  `FeedbackRequest.create(...)` -> `create_feedback_ticket`,
+  `answer_feedback_ticket`, `read_feedback_answer` (`FeedbackAnswer`);
+  feedback tickets never authorize an action and stay out of
+  `list_pending_tickets` (use `list_pending_feedback`).
+- Helpers: `split_command` (`CommandSplit` / `CommandSegment` /
+  `CommandOperator`), `ticket_gist`, `redact_approval_payload`,
+  `run_gate_sync`; defaults `DEFAULT_TTL`, `DEFAULT_WAIT_BUDGET`.
+
+## Receipts — `lazybridge.ext.receipt` (extra `receipt`)
+
+Signed proof of a PR publication: `PublicationReceipt` (issuer, repository,
+publication, writer/reviewer/policy/approval/check evidence, outcome) signed
+with Ed25519. `IssuerKey(path)` loads or creates the private key (exposes
+`key_id`, `public_key_pem()`, `fingerprint()`); `sign(receipt, key)` returns a
+signed copy; `verify(receipt, public_key, expected_head_sha=...)` returns a
+`VerificationResult` bound to the head SHA. CLI:
+`python -m lazybridge.ext.receipt verify FILE --public-key PEM --expected-head SHA`.
 
 For detached repository jobs and approval tickets, use the LazyTools code
 bridge described in `coding-engines.md`; in-process coding engines and the

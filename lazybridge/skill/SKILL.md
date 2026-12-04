@@ -2,7 +2,7 @@
 name: lazybridge
 description: |
   Use when writing or modifying Python code that uses the LazyBridge agent
-  framework (`pip install lazybridge`, 1.8.x). LazyBridge is a zero-boilerplate,
+  framework (`pip install lazybridge`, 1.11.x). LazyBridge is a zero-boilerplate,
   multi-provider framework whose mental model is "Agent = Engine + Tools +
   State, everything is a tool". Triggers: importing from `lazybridge`,
   building an `Agent`, defining a `Tool`, composing with `Agent.chain` /
@@ -76,7 +76,7 @@ All paths are relative to this skill directory (`references/<file>`).
 | `references/coding-engines.md` | `ClaudeCodeEngine`, `CodexEngine`, `CodingAgentConfig` profiles, `ClaudeCodePolicy` / `CodexPolicy`, approval gates, durable sessions/threads, `SessionRegistry` aliases, native review, quota/usage, failure and retry boundaries. |
 | `references/providers-and-models.md` | Model strings, provider routing, tier aliases (current table), `Agent.from_provider`, thinking/effort, caching, `BaseProvider` and the provider registry. |
 | `references/testing.md` | `MockAgent`, `scripted_inputs`, factory-injected pipelines, fake transports for coding engines, the evals extension, the pre-finish grep. |
-| `references/extensions.md` | `lazybridge.ext.*`: `hil`, `approval` (`TieredGate`, `ApprovalQueue`), `delegation` (writers, consultants, `JobRegistry`, `JobRunner`), `planners` (`DurableBlackboard`), `knowledge`, `evals`, `otel`, `viz`; `lazybridge.control_plane`; the core/ext/LazyTools boundary. |
+| `references/extensions.md` | `lazybridge.ext.*`: `hil`, `approval` (`TieredGate`, `ApprovalQueue`, typed tickets, cards, feedback), `receipt`, `delegation` (writers, consultants, `JobRegistry`, `JobRunner`), `planners` (`DurableBlackboard`), `knowledge`, `evals`, `otel`, `viz`; `lazybridge.control_plane`; the core/ext/LazyTools boundary. |
 
 If a task spans several areas (e.g. "a resumable pipeline whose last step
 asks Codex to review"), read each matching file; they do not repeat each other.
@@ -85,7 +85,7 @@ Coding engines translate recognized opposite-provider model tiers; use the
 LazyTools code bridge for detached repo jobs and approval tickets. See
 `references/coding-engines.md` and `references/providers-and-models.md`.
 
-pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.10.6" (MCP; add `engines` for Claude or tier routing).
+pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.17.2" (MCP; add `engines` for Claude or tier routing).
 Never install the PyPI placeholder.
 
 ## Minimal canonical example

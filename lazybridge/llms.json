@@ -74,7 +74,7 @@
     "projects": "https://tools.lazybridge.com/projects/",
     "namespace": "Distribution lazytoolkit; import lazytools. lazybridge.ext.mcp/gateway and external_tools shims were removed in 0.9.",
     "quota_routing_benchmark": "in progress",
-    "install": "pip install \"lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.10.6\"",
+    "install": "pip install \"lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.17.2\"",
     "code_bridge_workflow": "For detached long repository jobs and human approval tickets use lazytools-code-bridge; use ClaudeCodeEngine/CodexEngine inside Python programs. Run --detach --tier writing --cwd REPO --task @brief.md --session writer --json; poll pending --json, approve ID or reject ID --reason TEXT, then wait JOB and result JOB --json. Sessions are scoped to repo and engine; wait timeout does not cancel. Tiers: basic, writing, thinking, critical; or choose --engine codex/claude. Install the engines extra from the same tag for Claude or tier routing; never install the PyPI placeholder."
   },
   "default_model_advice": "Use Agent.from_provider('anthropic', tier='top') in quickstarts so the example stays current as providers ship new SKUs.  Pin a specific model id (e.g. 'claude-opus-5') only when the example tests a model-specific behaviour.",

@@ -65,7 +65,7 @@ background repository work from an assistant, especially work needing human
 approvals, use the detached LazyTools code bridge. Install MCP support with:
 
 ```sh
-pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.10.6"
+pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.17.2"
 ```
 
 The distribution is `lazytoolkit`, imported as `lazytools`; never install the

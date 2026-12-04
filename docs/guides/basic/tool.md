@@ -67,7 +67,7 @@ LazyBridge accepts six things in `tools=[...]` and normalises them all
 to `Tool` instances at construction time:
 
 Install the MCP and document integrations with
-`pip install "lazytoolkit[mcp,docs] @ git+https://github.com/selvaz/LazyTools@v0.10.6"`.
+`pip install "lazytoolkit[mcp,docs] @ git+https://github.com/selvaz/LazyTools@v0.17.2"`.
 
 ```python
 from lazybridge import Agent, LLMEngine, Tool

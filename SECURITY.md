@@ -184,7 +184,7 @@ Both factories are **deny-by-default since 0.7.9** — omitting both
   restrict with a glob (`allow=["fs.read_*"]`) or a `deny=` block
   list.
 
-Install the MCP integration with `pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.10.6"`.
+Install the MCP integration with `pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.17.2"`.
 
 ```python
 from lazytools.connectors.mcp import MCP

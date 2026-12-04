@@ -51,7 +51,10 @@ Methods: `write`, `read`, `read_entry`, `read_all`, `items(prefix=)`, `keys`,
 is WAL-mode and thread-safe, and several processes may share the file
 (cross-process coordination goes through `compare_and_swap`); since 1.8.0 concurrent first opens
 retry instead of failing "database is locked", and since 1.5.0 failed writes
-roll back. Use the Store for checkpoints, cross-run registries, handles to
+roll back. Since 1.11.0 a write waits up to 30 s for the SQLite lock
+(`LAZYBRIDGE_STORE_BUSY_TIMEOUT`, seconds) and writes slower than
+`LAZYBRIDGE_STORE_SLOW_WRITE` (default 1 s) are logged on `lazybridge.store`
+with operation and key. Use the Store for checkpoints, cross-run registries, handles to
 large data and idempotency reservations; do not open new SQLite/DuckDB files
 for the same purpose.
 
