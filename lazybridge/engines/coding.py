@@ -298,6 +298,8 @@ class ClaudeCodePolicy:
     #: ``setting_sources`` is empty by default; this is the per-agent way to
     #: say it, without borrowing the rest of a human's personal settings.
     auto_compact_window: int | None = None
+    #: Claude permission rules that require a decision from the approval gate.
+    ask_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -360,8 +362,18 @@ class CodexPolicy:
             object.__setattr__(self, "writable_roots", tuple(self.writable_roots))
 
 
-AUTO_DENY = (
+AUTO_ASK = (
     "Bash(git push:*)",
+    "Bash(gh pr create:*)",
+    "Bash(gh pr comment:*)",
+    "Bash(gh pr edit:*)",
+    "Bash(gh issue:*)",
+)
+
+AUTO_DENY = (
+    "Bash(git push --force:*)",
+    "Bash(git push -f:*)",
+    "Bash(git push --force-with-lease:*)",
     "Bash(gh pr merge:*)",
     "Bash(gh repo delete:*)",
     "Bash(gh release:*)",
@@ -391,8 +403,8 @@ class CodingAgentConfig:
         )
 
     @classmethod
-    def writer(cls, approval_gate: ApprovalGate, *, web: bool = False, auto: bool = False) -> CodingAgentConfig:
-        """Workspace writer with optional native auto approvals and web access."""
+    def writer(cls, approval_gate: ApprovalGate, *, web: bool = False, auto: bool = True) -> CodingAgentConfig:
+        """Workspace writer with native auto approvals by default and opt-in web access."""
 
         web_denies = () if web else ("WebSearch", "WebFetch")
         return cls(
@@ -401,6 +413,7 @@ class CodingAgentConfig:
                 preapprove_application_tools=False,
                 disallowed_tools=web_denies + AUTO_DENY if auto else web_denies,
                 extra_tools=("Write", "Edit", "Bash") if auto else (),
+                ask_tools=AUTO_ASK if auto else (),
             ),
             codex=CodexPolicy(
                 sandbox="workspace-write",
@@ -414,6 +427,7 @@ class CodingAgentConfig:
 
 
 __all__ = [
+    "AUTO_ASK",
     "AUTO_DENY",
     "ApprovalAction",
     "ApprovalCallback",

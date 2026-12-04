@@ -234,11 +234,10 @@ class ClaudeCodeEngine:
             raise ValueError("approval_gate conflicts with CodingAgentConfig.approval_gate")
         self._direct_approval_gate = approval_gate is not None
         self.approval_gate = approval_gate if approval_gate is not None else configured_gate
-        # ``file_roots`` confinement is a hook over the FILE tools; names
-        # outside that set (and the web pair) — ``Bash`` above all — have no
-        # path sandbox, so their only boundary is the approval gate's policy.
-        # Granting one without a gate would advertise a confined writer that
-        # is not confined: refuse at construction, not at the first escape.
+        if self.config.claude.ask_tools and self.approval_gate is None:
+            raise ValueError("ask_tools requires an approval_gate")
+        # ``file_roots`` confines file tools through a hook. Require a gate
+        # for tools like Bash that can operate outside those roots.
         _hook_confined = {"Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch"}
         unconfined = tuple(t for t in self.config.claude.extra_tools if t not in _hook_confined)
         if unconfined and self.approval_gate is None:
@@ -638,6 +637,8 @@ class ClaudeCodeEngine:
         gate: ApprovalGate | None = None,
         tool_clock: ToolClock | None = None,
     ) -> ClaudeSdkOptions:
+        approval_gate = gate if gate is not None else self.approval_gate
+        ask_tools = self.config.claude.ask_tools
         context = current_policy_context()
         if context is not None and context.effective_policy is not None:
             policy = context.effective_policy
@@ -662,6 +663,8 @@ class ClaudeCodeEngine:
                 tool_observer=observe,
                 output_format=_output_format(output_type),
                 effective_policy=policy,
+                ask_tools=ask_tools,
+                approval_gate=approval_gate if ask_tools else None,
             )
         builtin_tools = (("Read", "Glob", "Grep") if self.file_roots else ()) + (
             ("WebSearch", "WebFetch") if self.web else ()
@@ -688,7 +691,7 @@ class ClaudeCodeEngine:
             setting_sources=self.config.claude.setting_sources,
             auto_compact_window=self.config.claude.auto_compact_window,
             permission_mode=self.config.claude.permission_mode,
-            approval_gate=gate if gate is not None else self.approval_gate,
+            approval_gate=approval_gate,
             builtin_tools=builtin_tools,
             file_roots=self.file_roots,
             mcp_tools=to_mcp_tools(tools, observer=observe, tool_timeout=self.tool_timeout, tool_clock=tool_clock),
@@ -699,6 +702,7 @@ class ClaudeCodeEngine:
             tool_clock=tool_clock,
             output_format=_output_format(output_type),
             on_session_id=self._learn_session if self._alias is not None else None,
+            ask_tools=ask_tools,
         )
 
     async def run(

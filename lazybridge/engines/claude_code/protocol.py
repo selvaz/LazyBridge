@@ -77,6 +77,7 @@ class ClaudeSdkOptions:
     on_session_id: Callable[[str], None] | None = None
 
     effective_policy: EffectivePolicy | None = None
+    ask_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

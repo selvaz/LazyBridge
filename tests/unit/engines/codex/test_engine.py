@@ -36,6 +36,7 @@ class FakeAppServer:
         self.thread_sources_seen: list[str | None] = []
         self.config_overrides_seen: list[tuple[str, ...]] = []
         self.writable_roots_seen: list[list[str] | None] = []
+        self.approvals_reviewers_seen: list[str] = []
         self.result = result or CodexRunResult(
             text="AMZN is available", input_tokens=11, output_tokens=7, cost_usd=0.002
         )
@@ -59,6 +60,7 @@ class FakeAppServer:
         sandbox="read-only",
         writable_roots=None,
         approval_policy="never",
+        approvals_reviewer="user",
         approval_gate=None,
         thread_id=None,
         ephemeral=True,
@@ -77,6 +79,7 @@ class FakeAppServer:
         self.thread_sources_seen.append(thread_source)
         self.config_overrides_seen.append(tuple(config_overrides))
         self.writable_roots_seen.append(writable_roots)
+        self.approvals_reviewers_seen.append(approvals_reviewer)
         self.prompts.append(prompt)
         self.thread_ids_seen.append(thread_id)
         self.ephemeral_seen.append(ephemeral)
@@ -341,6 +344,7 @@ def test_writer_profile_gates_dynamic_tools_before_dispatch():
     result = agent("Find AMZN")
 
     assert result.ok
+    assert client.approvals_reviewers_seen == ["auto_review"]
     assert seen[0].kind == "tool"
     assert seen[0].name == "get_quote"
 

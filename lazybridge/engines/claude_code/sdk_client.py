@@ -584,8 +584,9 @@ class AgentSdkClient(ClaudeSdkClient):
             sdk_tools.append(_handler)
 
         compiled = compile_claude(policy) if policy is not None else None
+        settings = compiled["settings"] if compiled is not None else {}
         if compiled is not None:
-            permissions = compiled["settings"]["permissions"]
+            permissions = settings["permissions"]
             native = tuple(name for name in permissions["allow"] if not name.startswith("mcp__"))
             assert policy is not None
             options = replace(
@@ -598,7 +599,7 @@ class AgentSdkClient(ClaudeSdkClient):
                 setting_sources=(),
                 permission_mode="dontAsk",
                 preapprove_application_tools=False,
-                approval_gate=None,
+                approval_gate=options.approval_gate if options.ask_tools else None,
                 mcp_tools=(),
                 auto_compact_window=None,
             )
@@ -611,6 +612,12 @@ class AgentSdkClient(ClaudeSdkClient):
                     tools=sdk_tools,
                 )
             }
+        if options.ask_tools:
+            permissions = settings.setdefault("permissions", {})
+            permissions["ask"] = [*permissions.get("ask", ()), *options.ask_tools]
+            # dontAsk denies explicit ask rules before the SDK can call the gate.
+            if options.permission_mode == "dontAsk":
+                options = replace(options, permission_mode="default")
         allowed = list(options.allowed_tools)
         if options.permission_mode == "dontAsk":
             # ``dontAsk`` never consults ``can_use_tool``: anything not matched
@@ -734,7 +741,12 @@ class AgentSdkClient(ClaudeSdkClient):
                         ),
                     )
                 if decision.action in {"allow", "allow_session"}:
-                    updates = getattr(context, "suggestions", None) if decision.action == "allow_session" else None
+                    # Keep session grants in LazyBridge for compiled policies.
+                    updates = (
+                        getattr(context, "suggestions", None)
+                        if decision.action == "allow_session" and compiled is None
+                        else None
+                    )
                     return PermissionResultAllow(updated_permissions=updates or None)
                 return PermissionResultDeny(
                     message=decision.message or "Action denied by approval gate",
@@ -836,8 +848,13 @@ class AgentSdkClient(ClaudeSdkClient):
                 )
             return {}
 
-        use_callback = compiled is None and (
-            bool(options.builtin_tools) or options.approval_gate is not None or not options.preapprove_application_tools
+        use_callback = bool(options.ask_tools) or (
+            compiled is None
+            and (
+                bool(options.builtin_tools)
+                or options.approval_gate is not None
+                or not options.preapprove_application_tools
+            )
         )
         matchers: list[SdkHookMatcher] = []
         if compiled is not None:
@@ -889,7 +906,7 @@ class AgentSdkClient(ClaudeSdkClient):
             disallowed_tools=list(options.disallowed_tools),
             mcp_servers=servers,
             strict_mcp_config=True,
-            settings=json.dumps(compiled["settings"]) if compiled is not None else None,
+            settings=json.dumps(settings) if settings else None,
             permission_mode=options.permission_mode or ("default" if use_callback else "dontAsk"),
             can_use_tool=can_use_tool if use_callback else None,
             # Both hooks intentionally use the generic (dict, str | None, Any)
@@ -1058,11 +1075,13 @@ class AgentSdkClient(ClaudeSdkClient):
         ``attachments`` already require the richer message shape for their own
         reasons, and ``tool_observer`` joins them here so the two can never
         drift apart again: whenever ``_sdk_options`` would register the
-        observer hooks, this must say streaming input is needed too.
+        observer hooks or install an explicit ask callback, this must say
+        streaming input is needed too.
         """
         return (
             options.effective_policy is not None
             or bool(options.builtin_tools)
+            or bool(options.ask_tools)
             or bool(attachments)
             or options.tool_observer is not None
         )
