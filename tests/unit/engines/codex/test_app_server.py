@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from lazybridge import Agent
+from lazybridge import Agent, Session
 from lazybridge.engines.codex import app_server
 from lazybridge.engines.codex.app_server import (
     CodexAppServerClient,
@@ -19,7 +19,7 @@ from lazybridge.engines.codex.app_server import (
     CodexTurnUncertain,
 )
 from lazybridge.engines.codex.engine import CodexEngine, _is_transient
-from lazybridge.engines.coding import ApprovalDecision, ApprovalRequest
+from lazybridge.engines.coding import ApprovalDecision, ApprovalRequest, CodexPolicy, CodingAgentConfig
 from lazybridge.ext.approval import Rule, TieredGate, ticket_gist
 
 FIXTURE = str(Path(__file__).parent / "fixtures" / "fake_app_server.py")
@@ -159,6 +159,107 @@ def test_thread_source_is_never_resent_on_resume():
 
     result = asyncio.run(asyncio.wait_for(run(), timeout=_TIMEOUT))
     assert result.thread_id == "thread-1"
+
+
+@pytest.mark.parametrize("reviewer", ["user", "auto_review"])
+@pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
+async def test_approvals_reviewer_on_start_and_resume(method, reviewer):
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "approvals_reviewer", method, reviewer))
+    config = CodingAgentConfig(
+        codex=CodexPolicy(sandbox="workspace-write", approval_policy="on-request", approvals_reviewer=reviewer),
+    )
+    thread_id = "thread-1" if method == "thread/resume" else None
+    agent = Agent(CodexEngine(client=client, config=config, thread_id=thread_id, request_timeout=_TIMEOUT))
+
+    result = await agent.run("go")
+
+    assert result.ok, result.error
+    assert result.text() == "done"
+
+
+_REVIEW_ACTION = {"type": "command", "command": "git status", "cwd": "C:/work", "source": "shell"}
+_REVIEW_PARAMS = {
+    "threadId": "thread-1",
+    "turnId": "turn-1",
+    "reviewId": "review-1",
+    "targetItemId": "item-1",
+    "action": _REVIEW_ACTION,
+    "review": {"status": "approved", "riskLevel": "low", "rationale": "Read-only command"},
+}
+
+
+def _review_agent(session, params, phase="completed"):
+    message = {"method": f"item/autoApprovalReview/{phase}", "params": params}
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "extra_message", json.dumps(message)))
+    return Agent(CodexEngine(client=client, request_timeout=_TIMEOUT), session=session)
+
+
+def _review_events(session):
+    return [event for event in session.events.query() if event["event_type"] == "codex_auto_approval_review"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completed_auto_review_is_audited_on_the_session(stream):
+    with Session() as session:
+        agent = _review_agent(session, _REVIEW_PARAMS)
+        if stream:
+            assert "".join([chunk async for chunk in agent.stream("go")]) == "done"
+        else:
+            result = await agent.run("go")
+            assert result.ok, result.error
+
+        (event,) = _review_events(session)
+        assert event["run_id"]
+        assert event["payload"] == {
+            "review_id": "review-1",
+            "target_item_id": "item-1",
+            "action": _REVIEW_ACTION,
+            "status": "approved",
+            "risk_level": "low",
+            "rationale": "Read-only command",
+        }
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        ["unexpected"],
+        {**_REVIEW_PARAMS, "review": []},
+        {**_REVIEW_PARAMS, "review": {"status": {}, "riskLevel": 3, "rationale": []}},
+        {**_REVIEW_PARAMS, "action": {"type": "futureAction"}},
+        {**_REVIEW_PARAMS, "review": {"status": "futureStatus"}},
+    ],
+)
+async def test_malformed_or_unknown_auto_review_is_audited_without_failing_the_turn(params):
+    with Session() as session:
+        result = await _review_agent(session, params).run("go")
+
+        assert result.ok, result.error
+        (event,) = _review_events(session)
+        assert event["payload"]["malformed"] is True
+
+
+async def test_auto_review_audit_bounds_action_and_rationale():
+    action = {**_REVIEW_ACTION, "command": "x" * 8000}
+    review = {**_REVIEW_PARAMS["review"], "rationale": "y" * 8000}
+    with Session() as session:
+        result = await _review_agent(session, {**_REVIEW_PARAMS, "action": action, "review": review}).run("go")
+
+        assert result.ok, result.error
+        (event,) = _review_events(session)
+        payload = event["payload"]
+        assert payload["action_truncated"] is True
+        assert len(json.dumps(payload["action"])) <= 4200
+        assert len(payload["rationale"]) == 2048
+        assert "malformed" not in payload
+
+
+async def test_started_auto_review_is_not_a_completed_audit_entry():
+    with Session() as session:
+        result = await _review_agent(session, _REVIEW_PARAMS, phase="started").run("go")
+
+        assert result.ok, result.error
+        assert _review_events(session) == []
 
 
 def test_no_tools_requested_skips_the_tool_round_trip():

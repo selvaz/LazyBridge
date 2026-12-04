@@ -5,11 +5,14 @@ import asyncio
 import pytest
 
 from lazybridge import Session
+from lazybridge.engines import coding
 from lazybridge.engines.claude_code import ClaudeCodeEngine
 from lazybridge.engines.codex import CodexEngine
 from lazybridge.engines.coding import (
     ApprovalDecision,
     ApprovalRequest,
+    ClaudeCodePolicy,
+    CodexPolicy,
     CodingAgentConfig,
     ask_approval,
     remembering_gate,
@@ -35,14 +38,56 @@ def test_writer_uses_native_on_request_profiles_and_shared_gate():
 
     config = CodingAgentConfig.writer(gate)
 
-    assert config.claude.permission_mode == "default"
-    assert config.claude.preapprove_application_tools is False
-    assert set(config.claude.disallowed_tools) == {"WebSearch", "WebFetch"}
-    assert config.codex.sandbox == "workspace-write"
-    assert config.codex.approval_policy == "on-request"
-    assert config.codex.preapprove_dynamic_tools is False
-    assert config.codex.web_search == "disabled"
+    assert config == CodingAgentConfig(
+        claude=ClaudeCodePolicy(
+            permission_mode="default",
+            preapprove_application_tools=False,
+            disallowed_tools=("WebSearch", "WebFetch"),
+        ),
+        codex=CodexPolicy(
+            sandbox="workspace-write",
+            approval_policy="on-request",
+            preapprove_dynamic_tools=False,
+            web_search="disabled",
+        ),
+        approval_gate=gate,
+    )
+
+
+@pytest.mark.parametrize("web", [False, True])
+def test_auto_writer_uses_native_auto_modes_and_denies_publishing(web):
+    def gate(_):
+        return ApprovalDecision.allow()
+
+    baseline = CodingAgentConfig.writer(gate, web=web)
+    config = CodingAgentConfig.writer(gate, web=web, auto=True)
+
+    assert coding.AUTO_DENY == (
+        "Bash(git push:*)",
+        "Bash(gh pr merge:*)",
+        "Bash(gh repo delete:*)",
+        "Bash(gh release:*)",
+        "Bash(git remote set-url:*)",
+        "Bash(git config:*)",
+    )
+    assert config.claude.permission_mode == "auto"
+    assert config.claude.extra_tools == ("Write", "Edit", "Bash")
+    assert config.claude.disallowed_tools == baseline.claude.disallowed_tools + coding.AUTO_DENY
+    assert not config.claude.preapprove_application_tools
+    assert config.codex == CodexPolicy(
+        sandbox="workspace-write",
+        approval_policy="on-request",
+        preapprove_dynamic_tools=False,
+        web_search="live" if web else "disabled",
+        approvals_reviewer="auto_review",
+    )
+    assert baseline.codex.approvals_reviewer == "user"
     assert config.approval_gate is gate
+
+
+def test_codex_auto_reviewer_requires_an_approval_policy():
+    with pytest.raises(ValueError, match="nothing would be reviewed"):
+        CodexPolicy(approval_policy="never", approvals_reviewer="auto_review")
 
 
 @pytest.mark.parametrize("profile", ["reviewer", "writer"])

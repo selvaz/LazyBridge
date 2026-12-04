@@ -107,6 +107,16 @@ def test_release_egress_outcome_distinguishes_setup_failures(status, output, exp
     assert release_check._egress_outcome(status, output) is expected
 
 
+def test_governed_thread_checks_effective_approvals_reviewer(tmp_path):
+    policy = resolve("read", TaskGrant(tmp_path / "task", {"tool_classes": ["read"]}, "off", "local"))
+    launch = PolicyLaunch(policy, compile_codex(policy), sys.executable)
+    thread = {"approvalPolicy": "never", "cwd": str(policy.folder), "sandbox": {"type": "readOnly"}}
+
+    assert launch.thread_mismatches(thread) == []
+    assert launch.thread_mismatches({**thread, "approvalsReviewer": "user"}) == []
+    assert launch.thread_mismatches({**thread, "approvalsReviewer": "auto_review"}) == ["thread approvals reviewer"]
+
+
 def test_durable_threads_bind_an_executor_credential_id(tmp_path):
     policy = resolve("read", TaskGrant(tmp_path / "task", {"tool_classes": ["read"]}, "off", "local"))
     compiled = compile_codex(policy)
