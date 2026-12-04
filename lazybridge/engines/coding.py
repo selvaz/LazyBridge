@@ -411,7 +411,7 @@ class CodingAgentConfig:
             claude=ClaudeCodePolicy(
                 permission_mode="auto" if auto else "default",
                 preapprove_application_tools=False,
-                disallowed_tools=web_denies + AUTO_DENY if auto else web_denies,
+                disallowed_tools=(web_denies + AUTO_DENY) if auto else web_denies,
                 extra_tools=("Write", "Edit", "Bash") if auto else (),
                 ask_tools=AUTO_ASK if auto else (),
             ),

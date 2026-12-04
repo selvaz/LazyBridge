@@ -46,10 +46,13 @@ three layers of approval:
    `gh pr comment`, `gh pr edit` and `gh issue` to the gate. With `TieredGate`,
    matching rules and approval cards decide the request. Uncovered requests
    become human tickets.
-3. **Hard denials.** Claude applies `AUTO_DENY` before `AUTO_ASK`. The deny
+3. **Best-effort denials.** Claude applies `AUTO_DENY` before `AUTO_ASK`. The deny
    patterns cover `git push --force`, `git push -f`, `git push --force-with-lease`,
    `gh pr merge`, `gh repo delete`, `gh release`, `git remote set-url` and
-   `git config`. `web=False` also denies `WebSearch` and `WebFetch`.
+   `git config`. `web=False` also denies `WebSearch` and `WebFetch`. These are
+   command-prefix rules, not a security boundary: reordered flags
+   (`git push origin main --force`) do not match them, but every `git push`
+   still reaches the gate through `AUTO_ASK`.
 
 Codex uses `workspace-write` and `on-request` with
 `approvals_reviewer="auto_review"`. The App Server sends native escalations
@@ -137,7 +140,7 @@ Git topology or authorize unrelated workspaces.
 | Approval mode | permission_mode | approval_policy |
 | Expose more native tools | extra_tools | Native tools governed by sandbox/runtime |
 | Trust application tools | preapprove_application_tools; native allowed_tools rules | preapprove_dynamic_tools |
-| Hard denial | disallowed_tools and gate | Sandbox restrictions and gate |
+| Best-effort denial | disallowed_tools and gate | Sandbox restrictions and gate |
 | Human callback | SDK `can_use_tool`, including `ask_tools` matches | App Server native approval requests with the `user` reviewer, and dynamic tool callbacks |
 | Ambient configuration | Explicit setting_sources | Runtime config plus thread/per-process overrides |
 | Compaction | auto_compact_window | auto_compact_token_limit |

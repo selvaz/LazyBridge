@@ -67,10 +67,12 @@ three layers of approval:
 2. **Sensitive.** The `AUTO_ASK` rules send `git push`, PR creation, comments
    and edits, and `gh issue` to the gate. `TieredGate` applies rules and
    approval cards. Uncovered requests become human tickets.
-3. **Hard denial.** Claude evaluates `AUTO_DENY` before `AUTO_ASK`. Deny rules
+3. **Best-effort denial.** Claude evaluates `AUTO_DENY` before `AUTO_ASK`. Deny rules
    cover the configured force-push patterns, PR merges, repository deletion,
    releases, remote URL changes and Git configuration. `web=False` also
-   denies `WebSearch` and `WebFetch`.
+   denies `WebSearch` and `WebFetch`. Prefix rules are not a security
+   boundary (reordered flags slip past them); every `git push` still reaches
+   the gate through `AUTO_ASK`.
 
 The Codex App Server sends native escalations to its own `auto_review`
 reviewer, where LazyBridge approval cards do not apply. Python tool calls
