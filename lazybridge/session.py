@@ -236,6 +236,7 @@ class EventType(StrEnum):
     TOOL_TIMEOUT = "tool_timeout"
     CODEX_BINARY_WARNING = "codex_binary_warning"
     CODEX_TURN_RETRY = "codex_turn_retry"
+    CODEX_AUTO_APPROVAL_REVIEW = "codex_auto_approval_review"
     # Human-in-the-loop audit trail: one event per decision a human
     # takes inside ``HumanEngine`` / ``SupervisorEngine``.  Payload:
     # ``{"agent_name": ..., "kind": "continue"|"retry"|"store"|"tool"|"input",
@@ -262,6 +263,7 @@ DEFAULT_CRITICAL_EVENT_TYPES: frozenset[str] = frozenset(
         EventType.TOOL_TIMEOUT.value,
         EventType.TOOL_CALL.value,
         EventType.TOOL_RESULT.value,
+        EventType.CODEX_AUTO_APPROVAL_REVIEW.value,
         EventType.HIL_DECISION.value,
     }
 )

@@ -183,6 +183,9 @@ class PolicyLaunch:
         mismatches = []
         if thread.get("approvalPolicy") != "never":
             mismatches.append("thread approval policy")
+        # Older App Servers omit the reviewer and use the user default.
+        if thread.get("approvalsReviewer", "user") != "user":
+            mismatches.append("thread approvals reviewer")
         if not thread.get("cwd") or Path(thread["cwd"]).resolve() != self.policy.folder:
             mismatches.append("thread cwd")
         if sandbox.get("type") != ("workspaceWrite" if writable else "readOnly"):

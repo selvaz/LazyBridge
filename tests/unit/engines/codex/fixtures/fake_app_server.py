@@ -394,7 +394,8 @@ def main() -> None:
     # rejected live with "unknown variant `readOnly`".
     expected_sandbox = (
         "workspace-write"
-        if reviewer_probe or scenario in ("command_approval", "approval_item_context", "writable_roots", "two_approvals")
+        if reviewer_probe
+        or scenario in ("command_approval", "approval_item_context", "writable_roots", "two_approvals")
         else "read-only"
     )
     expected_approval = (
