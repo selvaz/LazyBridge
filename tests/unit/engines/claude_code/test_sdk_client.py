@@ -15,6 +15,7 @@ from lazybridge.engines.claude_code.sdk_client import AgentSdkClient
 from lazybridge.engines.coding import ApprovalDecision, ClaudeCodePolicy, CodingAgentConfig
 from lazybridge.ext.approval import Rule, TieredGate
 from lazybridge.policy import PolicyDenied, TaskGrant, compile_claude, policy_scope, resolve
+from lazybridge.tools import Tool
 
 # These tests use real ClaudeAgentOptions and need lazybridge[claude-code].
 # CI's standard test job does not install that optional extra.
@@ -118,6 +119,57 @@ async def test_auto_writer_routes_sdk_ask_rules_to_the_gate(tmp_path, allow):
     assert request.name == "Bash"
     assert request.arguments == {"command": "git push origin main"}
     assert request.cwd == str(tmp_path)
+
+
+@pytest.mark.parametrize("compiled", [False, True], ids=["plain", "compiled"])
+@pytest.mark.parametrize("preapprove", [False, True], ids=["gated", "preapproved"])
+async def test_auto_writer_application_tool_ask_rule_reaches_transport(tmp_path, monkeypatch, compiled, preapprove):
+    from claude_agent_sdk import ResultMessage
+
+    sent = []
+
+    def ping() -> str:
+        """Return pong."""
+        return "pong"
+
+    def transport_factory(*, prompt, options):
+        sent.append(options)
+        return object()
+
+    async def query_factory(prompt, options, transport, initialize_timeout):
+        yield ResultMessage("success", 0, 0, False, 1, "fake-session", result="done")
+
+    config = CodingAgentConfig.writer(lambda _: ApprovalDecision.deny())
+    config = dataclasses.replace(
+        config, claude=dataclasses.replace(config.claude, preapprove_application_tools=preapprove)
+    )
+    client = AgentSdkClient(transport_factory=transport_factory, query_factory=query_factory)
+    policy = resolve("read", TaskGrant(tmp_path, {"tool_classes": ["read"]}, "off", "local")) if compiled else None
+    if policy is not None:
+        monkeypatch.setattr(client, "_require_policy_evidence", lambda _: None)
+    agent = Agent(
+        ClaudeCodeEngine(cwd=str(tmp_path), config=config, client=client),
+        tools=[Tool(ping, policy_grant="read")],
+        policy=policy,
+    )
+
+    result = await agent.run("Use the ping tool")
+
+    assert result.ok, result.error
+    (sdk,) = sent
+    expected = compile_claude(policy)["settings"] if policy is not None else {"permissions": {}}
+    ask_rules = list(config.claude.ask_tools)
+    if not preapprove:
+        ask_rules.append("mcp__lazybridge")
+    expected["permissions"]["ask"] = ask_rules
+    assert json.loads(sdk.settings) == expected
+    assert sdk.permission_mode == ("default" if compiled else "auto")
+    if compiled:
+        assert "lazybridge" not in sdk.mcp_servers
+        assert "mcp__lazybridge__ping" not in sdk.allowed_tools
+    else:
+        assert "lazybridge" in sdk.mcp_servers
+        assert ("mcp__lazybridge__ping" in sdk.allowed_tools) is preapprove
 
 
 def test_ask_rules_require_prompting_even_with_dontask():

@@ -562,11 +562,8 @@ class AgentSdkClient(ClaudeSdkClient):
             ) from exc
 
         if not _shadow_warning_filtered:
-            # See can_use_tool() below: MCP tool calls are intentionally
-            # pre-approved via allowed_tools and therefore always shadow
-            # that callback. The SDK's own docstring for this warning calls
-            # that case "advisory only... shadowing can be intentional" —
-            # which is exactly our design, not a misconfiguration to fix.
+            # Preapproved application tools intentionally shadow can_use_tool
+            # via allowed_tools. The SDK warning is advisory in that case.
             warnings.filterwarnings("ignore", category=CanUseToolShadowedWarning)
             _shadow_warning_filtered = True
 
@@ -717,10 +714,8 @@ class AgentSdkClient(ClaudeSdkClient):
             if roots and name in file_tools and not file_access_allowed(name, arguments):
                 return PermissionResultDeny(message="File access is outside ClaudeCodeEngine.file_roots")
 
-            # In the compatibility profile MCP tools are pre-approved and do
-            # not reach this callback. Gated profiles deliberately omit those
-            # allow rules, so application tools and unmatched built-ins share
-            # this one normalized approval path.
+            # Gated profiles omit application-tool allow rules. Auto mode
+            # also uses a server-wide ask rule to reach this callback.
             if options.approval_gate is not None:
                 with options.tool_clock.idle_clock.tool() if options.tool_clock else contextlib.nullcontext():
                     decision = await ask_approval(

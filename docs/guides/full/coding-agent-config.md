@@ -43,7 +43,9 @@ three layers of approval:
 1. **Routine actions.** Claude's auto mode can approve file edits, `git add`
    and `git commit` without calling the LazyBridge gate.
 2. **Sensitive actions.** `AUTO_ASK` routes `git push`, `gh pr create`,
-   `gh pr comment`, `gh pr edit` and `gh issue` to the gate. With `TieredGate`,
+   `gh pr comment`, `gh pr edit` and `gh issue` to the gate. When Python
+   application tools are supplied and preapproval is disabled, an ask rule
+   for `mcp__lazybridge` sends their calls to the same gate. With `TieredGate`,
    matching rules and approval cards decide the request. Uncovered requests
    become human tickets.
 3. **Best-effort denials.** Claude applies `AUTO_DENY` before `AUTO_ASK`. The deny

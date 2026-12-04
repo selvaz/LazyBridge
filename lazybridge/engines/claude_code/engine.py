@@ -32,7 +32,7 @@ from lazybridge.policy import PolicyDenied, current_policy_context
 from lazybridge.session import EventType
 
 from .mcp_adapter import to_mcp_tools
-from .protocol import ClaudeSdkClient, ClaudeSdkOptions, StreamIdleGuard
+from .protocol import MCP_SERVER_NAME, ClaudeSdkClient, ClaudeSdkOptions, StreamIdleGuard
 from .sdk_client import AgentSdkClient, ClaudeSdkRequestError
 
 _logger = logging.getLogger(__name__)
@@ -638,7 +638,19 @@ class ClaudeCodeEngine:
         tool_clock: ToolClock | None = None,
     ) -> ClaudeSdkOptions:
         approval_gate = gate if gate is not None else self.approval_gate
-        ask_tools = self.config.claude.ask_tools
+        claude = self.config.claude
+        ask_tools = claude.ask_tools
+        preapprove_application_tools = claude.preapprove_application_tools and not self._direct_approval_gate
+        application_tool_rule = f"mcp__{MCP_SERVER_NAME}"
+        if (
+            tools
+            and claude.permission_mode == "auto"
+            and not preapprove_application_tools
+            and application_tool_rule not in ask_tools
+        ):
+            # An explicit ask reaches the gate before the auto classifier.
+            # Carry it into compiled settings too. Their tool allowlist still applies.
+            ask_tools += (application_tool_rule,)
         context = current_policy_context()
         if context is not None and context.effective_policy is not None:
             policy = context.effective_policy
@@ -684,9 +696,7 @@ class ClaudeCodeEngine:
             max_turns=self.max_turns,
             resume=resume,
             allowed_tools=self.config.claude.allowed_tools,
-            preapprove_application_tools=(
-                self.config.claude.preapprove_application_tools and not self._direct_approval_gate
-            ),
+            preapprove_application_tools=preapprove_application_tools,
             disallowed_tools=self.config.claude.disallowed_tools,
             setting_sources=self.config.claude.setting_sources,
             auto_compact_window=self.config.claude.auto_compact_window,
