@@ -2,7 +2,7 @@
 name: lazybridge
 description: |
   Use when writing or modifying Python code that uses the LazyBridge agent
-  framework (`pip install lazybridge`, 1.8.x). LazyBridge is a zero-boilerplate,
+  framework (`pip install lazybridge`, 1.11.x). LazyBridge is a zero-boilerplate,
   multi-provider framework whose mental model is "Agent = Engine + Tools +
   State, everything is a tool". Triggers: importing from `lazybridge`,
   building an `Agent`, defining a `Tool`, composing with `Agent.chain` /
@@ -85,7 +85,7 @@ Coding engines translate recognized opposite-provider model tiers; use the
 LazyTools code bridge for detached repo jobs and approval tickets. See
 `references/coding-engines.md` and `references/providers-and-models.md`.
 
-pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.10.6" (MCP; add `engines` for Claude or tier routing).
+pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.17.2" (MCP; add `engines` for Claude or tier routing).
 Never install the PyPI placeholder.
 
 ## Minimal canonical example

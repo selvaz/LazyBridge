@@ -5,7 +5,7 @@ from pathlib import Path
 from lazybridge.model_tiers import MODEL_TIERS
 
 ROOT = Path(__file__).resolve().parents[2]
-INSTALL = 'pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.10.6"'
+INSTALL = 'pip install "lazytoolkit[mcp] @ git+https://github.com/selvaz/LazyTools@v0.17.2"'
 
 
 def read(path):
