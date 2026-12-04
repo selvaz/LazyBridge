@@ -101,6 +101,7 @@ def test_eventlog_hybrid_critical_events_default_set() -> None:
         "tool_result",
         "tool_error",
         "tool_timeout",
+        "codex_auto_approval_review",
         "hil_decision",
     }
     assert set(DEFAULT_CRITICAL_EVENT_TYPES) == expected
