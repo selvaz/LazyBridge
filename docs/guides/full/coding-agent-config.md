@@ -42,6 +42,29 @@ The default preapproval trusts your Python tools. Native read-only permissions
 do not remove side effects from a tool you supplied. Use a profile explicitly
 when that distinction matters.
 
+## Unattended writers
+
+Use `CodingAgentConfig.writer(gate, auto=True)` to let the runtime handle
+routine native actions without calling the LazyBridge approval gate. The
+supplied gate can still receive requests, including Codex Python tool calls.
+
+- Claude Code uses `permission_mode="auto"` and exposes `Write`, `Edit` and
+  `Bash`. Claude still enforces the `AUTO_DENY` rules for publishing and Git
+  configuration, along with the web denies when `web=False`.
+- Codex uses `workspace-write` and `on-request` with
+  `approvals_reviewer="auto_review"`. Its auto reviewer handles escalations.
+  The Codex writer has no per-process command deny list. Disable push in the
+  checkout before running it.
+
+Both runtimes follow the brief's intent and can authorize destructive actions
+it requests. Run auto writers in disposable checkouts.
+
+When an agent has a `Session`, read completed Codex reviews with
+`session.events.query(event_type=EventType.CODEX_AUTO_APPROVAL_REVIEW)`.
+Entries include the review and target item IDs, action, status, risk level
+and rationale. Oversized actions and rationales are truncated. Unknown or
+malformed reviews carry a `malformed` marker.
+
 ## Custom policy
 
 ```python
@@ -97,6 +120,7 @@ Permissive permission modes do not bypass the engine's file-root hook.
 | --- | --- | --- |
 | sandbox | read-only | read-only, workspace-write or danger-full-access. |
 | approval_policy | never | never, on-request or untrusted. |
+| approvals_reviewer | user | auto_review routes native approvals to Codex's reviewer and requires an approval policy that permits escalation. |
 | preapprove_dynamic_tools | True | Trust Python tools independently of native sandbox. |
 | writable_roots | None | Extra absolute paths additive to cwd under workspace-write; ignored by other sandbox modes. |
 | web_search | None | Runtime default, or disabled/cached/indexed/live per subprocess. |

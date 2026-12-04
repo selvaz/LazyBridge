@@ -56,6 +56,26 @@ the engine's `web=False` still omits those tools when the profile opts in.
 The compatibility profile `CodingAgentConfig()` and the bare
 `ClaudeCodeEngine` constructor retain their existing web defaults.
 
+### Unattended writers
+
+`CodingAgentConfig.writer(gate, auto=True)` lets the runtime handle routine
+native actions without calling the LazyBridge approval gate. The supplied gate
+can still receive requests, including Codex Python tool calls.
+
+- Claude uses `permission_mode="auto"` and exposes `Write`, `Edit` and `Bash`.
+  The `AUTO_DENY` rules for publishing and Git configuration remain active,
+  along with the web denies when `web=False`.
+- Codex uses `workspace-write`, `on-request` and
+  `approvals_reviewer="auto_review"` to send escalations to its auto reviewer.
+  The Codex writer has no per-process command deny list. Disable push in the
+  checkout before running it. With an attached `Session`, query completed
+  reviews through `session.events.query(event_type=EventType.CODEX_AUTO_APPROVAL_REVIEW)`.
+
+Both runtimes follow the brief's intent and can authorize destructive actions
+it requests. Run auto writers in disposable checkouts.
+
+### Explicit policies
+
 ```python
 from lazybridge import Agent, ClaudeCodeEngine, ClaudeCodePolicy, CodexEngine, CodingAgentConfig, TerminalApprovalGate
 
@@ -90,7 +110,8 @@ Policy fields. `ClaudeCodePolicy`: `permission_mode` (None = auto `dontAsk` /
 `disallowed_tools`, `extra_tools`, `setting_sources=()` (no ambient
 settings), `auto_compact_window`. `CodexPolicy`: `sandbox` (`read-only` /
 `workspace-write` / `danger-full-access`, kebab-case), `approval_policy`
-(`never` / `on-request` / `untrusted`), `preapprove_dynamic_tools=True`,
+(`never` / `on-request` / `untrusted`), `approvals_reviewer` (`user` /
+`auto_review`, which requires a policy other than `never`), `preapprove_dynamic_tools=True`,
 `writable_roots` (needed when `cwd` is a git worktree: the index lives under
 the main repo's `.git/worktrees/<name>`), `web_search`
 (`disabled`/`cached`/`indexed`/`live`, per-process `-c`), `auto_compact_token_limit`.

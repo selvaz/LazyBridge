@@ -8,6 +8,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Add unattended writers via `CodingAgentConfig.writer(gate, auto=True)`. Claude applies a fixed deny list for publishing and Git configuration, and Codex records completed automatic approval reviews in the LazyBridge session.
+
 ## [1.11.2] - 2026-12-02
 
 ### Fixed
