@@ -353,11 +353,15 @@ class CodexPolicy:
     #: enlarging the model's real limit. Leave the window to Codex and move
     #: only the point at which it summarises.
     auto_compact_token_limit: int | None = None
+    #: Who reviews native escalations. With ``approval_policy="never"`` nothing
+    #: is ever escalated, so ``"auto_review"`` is inert and is normalised to
+    #: ``"user"``. This keeps ``dataclasses.replace(policy,
+    #: approval_policy="never")`` valid on an auto writer's policy.
     approvals_reviewer: Literal["user", "auto_review"] = "user"
 
     def __post_init__(self) -> None:
-        if self.approvals_reviewer == "auto_review" and self.approval_policy == "never":
-            raise ValueError('approvals_reviewer="auto_review" requires an approval policy: nothing would be reviewed')
+        if self.approval_policy == "never":
+            object.__setattr__(self, "approvals_reviewer", "user")
         if self.writable_roots is not None and not isinstance(self.writable_roots, tuple):
             object.__setattr__(self, "writable_roots", tuple(self.writable_roots))
 

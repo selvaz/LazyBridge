@@ -8,6 +8,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- `CodexPolicy` normalises `approvals_reviewer="auto_review"` to `"user"` when `approval_policy="never"` instead of raising `ValueError`. Replacing the approval policy of a `CodingAgentConfig.writer(gate)` Codex policy with `never` works again.
+
 ## [1.12.0] - 2026-12-04
 
 ### Added
