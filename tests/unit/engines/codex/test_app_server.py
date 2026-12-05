@@ -177,6 +177,17 @@ async def test_approvals_reviewer_on_start_and_resume(method, reviewer):
     assert result.text() == "done"
 
 
+async def test_approvals_reviewer_is_not_sent_when_approval_policy_is_never():
+    # The "happy" scenario asserts approvalPolicy "never" and no approvalsReviewer.
+    client = CodexAppServerClient(command=(sys.executable, FIXTURE, "happy"))
+    config = CodingAgentConfig(codex=CodexPolicy(approval_policy="never", approvals_reviewer="auto_review"))
+    agent = Agent(CodexEngine(client=client, config=config, request_timeout=_TIMEOUT))
+
+    result = await agent.run("go")
+
+    assert result.ok, result.error
+
+
 _REVIEW_ACTION = {"type": "command", "command": "git status", "cwd": "C:/work", "source": "shell"}
 _REVIEW_PARAMS = {
     "threadId": "thread-1",

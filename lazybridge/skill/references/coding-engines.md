@@ -119,7 +119,7 @@ Policy fields. `ClaudeCodePolicy`: `permission_mode` (None = auto `dontAsk` /
 settings), `auto_compact_window`. `CodexPolicy`: `sandbox` (`read-only` /
 `workspace-write` / `danger-full-access`, kebab-case), `approval_policy`
 (`never` / `on-request` / `untrusted`), `approvals_reviewer` (`user` /
-`auto_review`, which requires a policy other than `never`), `preapprove_dynamic_tools=True`,
+`auto_review`; normalised to `user` when the policy is `never`), `preapprove_dynamic_tools=True`,
 `writable_roots` (needed when `cwd` is a git worktree: the index lives under
 the main repo's `.git/worktrees/<name>`), `web_search`
 (`disabled`/`cached`/`indexed`/`live`, per-process `-c`), `auto_compact_token_limit`.

@@ -15,6 +15,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - `CodingAgentConfig.writer(gate)` defaults to native auto approvals. Claude Code handles routine actions in auto mode, routes sensitive commands and application tools with preapproval disabled through ask rules to the LazyBridge gate, and hard-denies commands matching `AUTO_DENY`. The gate can use rules, approval cards or a human ticket. Use `auto=False` for the strict profile.
 - Codex sends native auto escalations to its App Server reviewer and records completed reviews in the LazyBridge session. LazyBridge approval cards apply only to requests that reach its gate. Disable push in a Codex auto writer's checkout.
 
+### Fixed
+- `CodexPolicy` normalises `approvals_reviewer="auto_review"` to `"user"` when `approval_policy="never"` instead of raising `ValueError`. Replacing the approval policy of a `CodingAgentConfig.writer(gate)` Codex policy with `never` keeps working (LazyTools 0.17.x read-only Codex jobs).
+
 ## [1.11.2] - 2026-12-02
 
 ### Fixed

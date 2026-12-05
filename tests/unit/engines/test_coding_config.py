@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 
 import pytest
 
@@ -109,9 +110,20 @@ def test_claude_ask_rules_require_a_gate_at_engine_construction():
     assert ClaudeCodeEngine(config=config, approval_gate=gate).approval_gate is gate
 
 
-def test_codex_auto_reviewer_requires_an_approval_policy():
-    with pytest.raises(ValueError, match="nothing would be reviewed"):
-        CodexPolicy(approval_policy="never", approvals_reviewer="auto_review")
+def test_codex_auto_reviewer_is_normalised_without_an_approval_policy():
+    policy = CodexPolicy(approval_policy="never", approvals_reviewer="auto_review")
+
+    assert policy.approvals_reviewer == "user"
+
+
+def test_codex_writer_policy_can_be_replaced_with_never():
+    def gate(_):
+        return ApprovalDecision.allow()
+
+    policy = dataclasses.replace(CodingAgentConfig.writer(gate).codex, approval_policy="never")
+
+    assert policy.approval_policy == "never"
+    assert policy.approvals_reviewer == "user"
 
 
 @pytest.mark.parametrize("profile", ["reviewer", "writer"])
